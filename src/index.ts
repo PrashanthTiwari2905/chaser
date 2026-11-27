@@ -1,0 +1,222 @@
+// Chaser: Hono app (routes only; business logic lives in services/) and the hourly cron.
+import { Hono, type Context } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { appUrl, DEMO_TOKEN, type Env, type Workspace } from "./env";
+import { workspaceByToken, randomId, run } from "./db";
+import { nowISO } from "./services/dates";
+import { UpdateInvoiceSchema, SettingsSchema, NewWorkspaceSchema, formatZodError } from "./services/schemas";
+import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
+import { sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
+import { isSimulated } from "./services/email";
+import { handleMcp, rpcResponse, CORS_HEADERS } from "./mcp/handler";
+import { errorPage } from "./web/layout";
+import { landingPage, loginPage } from "./web/landing";
+import { dashboardPage, rowsForClient, statsForClient } from "./web/dashboard";
+import { editorPage } from "./web/editor";
+import { publicPage, notAvailablePage } from "./web/publicPage";
+import { settingsPage } from "./web/settings";
+
+type App = { Bindings: Env; Variables: { ws: Workspace } };
+type C = Context<App>;
+const app = new Hono<App>();
+
+const COOKIE = "ck";
+const base = (c: C) => appUrl(c.env, new URL(c.req.url).origin);
+const mcpUrl = (c: C, ws: Workspace) => `${base(c)}/mcp/${ws.token}`;
+const CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const BOT_UA = /bot|crawler|spider|preview|facebookexternalhit|whatsapp|headless|slurp/i;
+
+function login(c: C, token: string) {
+  setCookie(c, COOKIE, token, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 31536000 });
+}
+
+/* ---------- Global headers ---------- */
+app.use("*", async (c, next) => {
+  await next();
+  const p = c.req.path;
+  c.res.headers.set("X-Content-Type-Options", "nosniff");
+  c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!p.startsWith("/mcp/")) {
+    c.res.headers.set("X-Frame-Options", "DENY");
+    if ((c.res.headers.get("content-type") || "").includes("text/html")) c.res.headers.set("Content-Security-Policy", CSP);
+  }
+  if (/^\/(app|api|mcp|i)(\/|$)/.test(p) || p === "/login") c.res.headers.set("Cache-Control", "no-store");
+});
+
+app.get("/health", (c) => c.json({ ok: true }));
+app.get("/robots.txt", (c) => c.text("User-agent: *\nDisallow: /\n"));
+app.all("/.well-known/*", (c) => c.json({ error: "not_found" }, 404)); // no OAuth: authless connector
+
+/* ---------- MCP (the connector URL is the credential) ---------- */
+app.all("/mcp/:token", async (c) => {
+  const m = c.req.method;
+  if (m === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (m !== "POST") return new Response(JSON.stringify({ error: "Use POST for MCP requests" }), { status: 405, headers: { Allow: "POST", "Content-Type": "application/json", ...CORS_HEADERS } });
+  const ws = await workspaceByToken(c.env.DB, c.req.param("token"));
+  if (!ws) return rpcResponse({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unknown workspace key. Copy the connector URL from your Chaser dashboard." } }, 401);
+  return handleMcp(c.req.raw, c.env, ws, base(c));
+});
+
+/* ---------- Landing, signup, login ---------- */
+app.get("/", (c) => c.html(landingPage()));
+
+app.post("/workspaces", async (c) => {
+  const form = await c.req.parseBody();
+  const values = { name: String(form.name ?? "").trim(), email: String(form.email ?? "").trim(), upi_id: String(form.upi_id ?? "").trim() };
+  const parsed = NewWorkspaceSchema.safeParse(values);
+  if (!parsed.success) return c.html(landingPage({ error: formatZodError(parsed.error), values }), 400);
+  const token = randomId(32);
+  await run(
+    c.env.DB,
+    "INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    parsed.data.name, parsed.data.email, token, parsed.data.name, parsed.data.upi_id || null, nowISO(),
+  );
+  login(c, token);
+  return c.redirect("/app?welcome=1", 303);
+});
+
+app.get("/login", (c) => c.html(loginPage()));
+app.post("/login", async (c) => {
+  const form = await c.req.parseBody();
+  let key = String(form.key ?? "").trim();
+  const fromUrl = key.match(/\/mcp\/([^/?#\s]+)/);
+  if (fromUrl) key = fromUrl[1];
+  const ws = await workspaceByToken(c.env.DB, key);
+  if (!ws) return c.html(loginPage("That key doesn't match any workspace. Check for missing characters."), 401);
+  login(c, ws.token);
+  return c.redirect("/app", 303);
+});
+app.get("/demo", async (c) => {
+  const ws = await workspaceByToken(c.env.DB, DEMO_TOKEN);
+  if (!ws) return c.html(errorPage(404, "Demo not set up", "The demo workspace hasn't been seeded yet."), 404);
+  login(c, ws.token);
+  return c.redirect("/app", 303);
+});
+app.get("/logout", (c) => {
+  deleteCookie(c, COOKIE, { path: "/", secure: true });
+  return c.redirect("/", 303);
+});
+
+/* ---------- Auth for /app and /api (except the public claim endpoint) ---------- */
+const auth = async (c: C, next: () => Promise<void>) => {
+  const isApi = c.req.path.startsWith("/api/");
+  if (c.req.path.startsWith("/api/public/")) return next();
+  const ws = await workspaceByToken(c.env.DB, getCookie(c, COOKIE));
+  if (!ws) return isApi ? c.json({ error: "Not logged in" }, 401) : c.redirect("/login", 303);
+  if (isApi && c.req.method !== "GET" && !(c.req.header("content-type") || "").includes("application/json")) {
+    return c.json({ error: "Send JSON" }, 415);
+  }
+  c.set("ws", ws);
+  await next();
+};
+app.use("/app", auth);
+app.use("/app/*", auth);
+app.use("/api/*", auth);
+
+/** Run an API action: UserError -> 400 with a friendly message; anything else -> 500 without details. */
+async function api(c: C, fn: () => Promise<object>) {
+  try {
+    return c.json({ ok: true, ...(await fn()) });
+  } catch (e) {
+    if (e instanceof UserError) return c.json({ error: e.message }, 400);
+    console.error("api error:", c.req.path.replace(/\/mcp\/[^/]+/, "/mcp/***"), e instanceof Error ? e.message : "unknown");
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+}
+async function jsonBody(c: C): Promise<Record<string, unknown>> {
+  const raw = await c.req.text();
+  if (raw.length > 100 * 1024) throw new UserError("Request too large.");
+  try {
+    const v = JSON.parse(raw || "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    throw new UserError("Invalid JSON.");
+  }
+}
+
+/* ---------- Dashboard pages ---------- */
+app.get("/app", async (c) => {
+  const ws = c.get("ws");
+  const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
+  return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats));
+});
+app.get("/app/settings", (c) => c.html(settingsPage(c.get("ws"), mcpUrl(c, c.get("ws")), isSimulated(c.env, c.get("ws")))));
+app.get("/app/invoices/:number", async (c) => {
+  const ws = c.get("ws");
+  const d = await getInvoice(c.env, ws, c.req.param("number"));
+  if (!d) return c.html(errorPage(404, "Invoice not found", "It may have been created in a different workspace."), 404);
+  if (d.invoice.number !== c.req.param("number")) return c.redirect(`/app/invoices/${d.invoice.number}`, 302);
+  return c.html(editorPage(ws, d, payLink(base(c), d.invoice), isSimulated(c.env, ws)));
+});
+
+/* ---------- Dashboard API (JSON) ---------- */
+app.get("/api/invoices", async (c) => {
+  const ws = c.get("ws");
+  const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
+  return c.json({ invoices: rowsForClient(rows), stats: statsForClient(stats) });
+});
+app.post("/api/invoices/:number", (c) =>
+  api(c, async () => {
+    const parsed = UpdateInvoiceSchema.safeParse({ ...(await jsonBody(c)), invoice_number: c.req.param("number") });
+    if (!parsed.success) throw new UserError(formatZodError(parsed.error));
+    const { changed } = await updateInvoice(c.env, c.get("ws"), parsed.data, "you");
+    return { changed };
+  }),
+);
+app.post("/api/invoices/:number/send", (c) => api(c, () => sendInvoice(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
+app.post("/api/invoices/:number/remind", (c) => api(c, () => sendNextReminderNow(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
+app.post("/api/invoices/:number/paid", (c) => api(c, async () => ({ already: (await markPaid(c.env, c.get("ws"), c.req.param("number"), "you")).already })));
+app.post("/api/invoices/:number/cancel", (c) => api(c, async () => (await cancelInvoice(c.env, c.get("ws"), c.req.param("number"), "you"), {})));
+app.post("/api/settings", (c) =>
+  api(c, async () => {
+    const parsed = SettingsSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) throw new UserError(formatZodError(parsed.error));
+    const s = parsed.data;
+    await run(c.env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, email = ?, upi_id = ? WHERE id = ?", s.name, s.sender_name, s.email, s.upi_id || null, c.get("ws").id);
+    return {};
+  }),
+);
+
+/* ---------- Public pay page ---------- */
+app.post("/api/public/:publicId/claimed", async (c) => {
+  const r = await claimPaid(c.env, c.req.param("publicId"));
+  return r === "not_found" ? c.json({ error: "Not found" }, 404) : c.json({ ok: true });
+});
+app.get("/i/:publicId", async (c) => {
+  const found = await invoiceByPublicId(c.env, c.req.param("publicId"));
+  if (!found) return c.html(notAvailablePage(), 404);
+  const viewer = await workspaceByToken(c.env.DB, getCookie(c, COOKIE));
+  const isOwner = viewer?.id === found.invoice.workspace_id;
+  if (found.invoice.status === "draft" && !isOwner) return c.html(notAvailablePage(), 404);
+  const ua = c.req.header("user-agent") || "";
+  if (!isOwner && c.req.method === "GET" && ua && !BOT_UA.test(ua)) {
+    c.executionCtx.waitUntil(recordView(c.env, found.invoice).catch(() => undefined));
+  }
+  return c.html(publicPage(found.ws, found.invoice, found.items, { ownerPreview: isOwner }));
+});
+
+/* ---------- Errors ---------- */
+app.notFound((c) => {
+  const p = c.req.path;
+  if (p.startsWith("/api/") || p.startsWith("/mcp")) return c.json({ error: "Not found" }, 404);
+  return c.html(errorPage(404, "Page not found", "The page you're looking for doesn't exist."), 404);
+});
+app.onError((err, c) => {
+  console.error("unhandled:", c.req.path.startsWith("/mcp/") ? "/mcp/***" : c.req.path, err.message);
+  if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/mcp")) return c.json({ error: "Something went wrong" }, 500);
+  return c.html(errorPage(500, "Something went wrong", "Please try again in a moment."), 500);
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      runDueReminders(env).then(
+        (r) => console.log(`cron: sent ${r.sent}, skipped ${r.skipped}, failed ${r.failed}`),
+        (e) => console.error("cron failed:", e instanceof Error ? e.message : "unknown"),
+      ),
+    );
+  },
+} satisfies ExportedHandler<Env>;
+

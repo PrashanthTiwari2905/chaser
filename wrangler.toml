@@ -1,0 +1,19 @@
+name = "chaser"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chaser-db"
+database_id = "REPLACE_AFTER_CREATE"
+
+[triggers]
+crons = ["0 * * * *"]
+
+[vars]
+# Public base URL. If left as the placeholder, the app falls back to the request origin.
+APP_URL = "https://chaser.<your-subdomain>.workers.dev"
+EMAIL_FROM = "Chaser <onboarding@resend.dev>"
+
+[observability]
+enabled = true

@@ -1,0 +1,52 @@
+// Email delivery via Resend's REST API (plain HTTP, not AI). Without RESEND_API_KEY, runs in simulated mode.
+import { DEMO_TOKEN, type Env, type Workspace } from "../env";
+
+export interface EmailMessage {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export interface EmailResult {
+  ok: boolean;
+  simulated: boolean;
+  error?: string;
+  id?: string;
+}
+
+export function isSimulated(env: Env, ws: Workspace): boolean {
+  // The shared reviewer workspace never sends real email, so it cannot be used to spam anyone.
+  return !env.RESEND_API_KEY || ws.token === DEMO_TOKEN;
+}
+
+/** "Riya Sharma via Chaser <onboarding@resend.dev>" */
+function fromHeader(env: Env, ws: Workspace): string {
+  const raw = env.EMAIL_FROM || "Chaser <onboarding@resend.dev>";
+  const addr = raw.match(/<([^>]+)>/)?.[1] ?? raw.trim();
+  const name = ws.sender_name.replace(/["<>\r\n\\]/g, "").slice(0, 60);
+  return `"${name} via Chaser" <${addr}>`;
+}
+
+export async function sendEmail(env: Env, ws: Workspace, msg: EmailMessage): Promise<EmailResult> {
+  if (isSimulated(env, ws)) return { ok: true, simulated: true };
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: fromHeader(env, ws),
+        to: [msg.to],
+        reply_to: ws.email,
+        subject: msg.subject,
+        html: msg.html,
+        text: msg.text,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+    if (!res.ok) return { ok: false, simulated: false, error: (data.message || `Email provider returned ${res.status}`).slice(0, 300) };
+    return { ok: true, simulated: false, id: data.id };
+  } catch {
+    return { ok: false, simulated: false, error: "Could not reach the email provider" };
+  }
+}

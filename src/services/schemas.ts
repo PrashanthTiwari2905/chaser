@@ -1,0 +1,120 @@
+// Input schemas shared by the MCP tools and the dashboard API. Amounts are RUPEES at this edge.
+import { z } from "zod";
+
+export const TONES = ["friendly", "polite", "firm", "final"] as const;
+export const LIST_STATUSES = ["draft", "sent", "viewed", "overdue", "paid", "cancelled"] as const;
+export const PLACEHOLDERS = "{{client_name}}, {{amount}}, {{due_date}}, {{invoice_number}}, {{pay_link}}";
+
+const ymd = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use the format YYYY-MM-DD");
+
+const emailOrBlank = z.union([z.email().max(254), z.literal("")]);
+
+export const ItemSchema = z.object({
+  description: z.string().trim().min(1).max(500).describe('What was delivered, e.g. "Brand identity design, April 2026".'),
+  quantity: z.number().positive().max(1_000_000).default(1).describe("Units or hours. Defaults to 1."),
+  unit_price: z
+    .number()
+    .min(0)
+    .max(100_000_000)
+    .describe("Price per unit in RUPEES (major units), e.g. 85000 for ₹85,000. Never paise."),
+});
+
+export const ReminderSchema = z.object({
+  days_from_due: z
+    .number()
+    .int()
+    .min(-30)
+    .max(180)
+    .describe("When to send, relative to the due date: -2 = two days before, 0 = on the due date, 7 = a week after."),
+  tone: z.enum(TONES).default("polite").describe("friendly (before/at due), polite, firm, final. Escalate across the sequence."),
+  subject: z.string().trim().min(1).max(200).describe("Email subject line. Placeholders allowed."),
+  body: z
+    .string()
+    .trim()
+    .min(1)
+    .max(5000)
+    .describe(
+      `Complete plain-text email body in the user's own voice, ready to send. Placeholders: ${PLACEHOLDERS}. A pay-link button and footer are appended automatically.`,
+    ),
+});
+
+const fields = {
+  client_name: z.string().trim().min(1).max(200).describe("Client or company being billed."),
+  client_email: emailOrBlank.optional().describe("Where the invoice and reminders go. Needed before the user can send."),
+  title: z.string().trim().min(1).max(200).describe('Short invoice title, e.g. "April 2026 design work".'),
+  items: z.array(ItemSchema).min(1).max(50).describe("Line items (1 to 50)."),
+  due_in_days: z.number().int().min(0).max(365).optional().describe("Days after the issue date that payment is due. Use this OR due_date."),
+  due_date: ymd.optional().describe("Due date as YYYY-MM-DD. Use this OR due_in_days."),
+  issue_date: ymd.optional().describe("YYYY-MM-DD. Defaults to today (India time)."),
+  notes: z.string().trim().max(2000).optional().describe("Payment terms or a note shown on the invoice, e.g. bank details, GSTIN, late fee."),
+  reminders: z
+    .array(ReminderSchema)
+    .max(10)
+    .optional()
+    .describe("Reminder email sequence (0 to 10). Write 3 with escalating tone. If omitted or empty, 3 default templates are used."),
+};
+
+export const CreateInvoiceSchema = z
+  .object(fields)
+  .refine((v) => v.due_in_days !== undefined || v.due_date !== undefined, {
+    message: "Provide due_in_days or due_date",
+    path: ["due_date"],
+  });
+
+export const InvoiceNumberSchema = z.object({
+  invoice_number: z.string().trim().min(1).max(40).describe('Invoice number, e.g. "INV-0001" (also accepts "1" or "inv-1").'),
+});
+
+export const UpdateInvoiceSchema = z.object({
+  invoice_number: InvoiceNumberSchema.shape.invoice_number,
+  client_name: fields.client_name.optional(),
+  client_email: emailOrBlank.nullable().optional().describe('New client email. Pass "" to clear.'),
+  title: fields.title.optional(),
+  items: fields.items.optional().describe("Replaces ALL line items when provided."),
+  due_in_days: fields.due_in_days,
+  due_date: fields.due_date,
+  issue_date: fields.issue_date,
+  notes: z.string().trim().max(2000).nullable().optional().describe('Replaces the notes. Pass "" to clear.'),
+  reminders: z
+    .array(ReminderSchema)
+    .max(10)
+    .optional()
+    .describe("Replaces all reminders that have NOT been sent yet (already-sent reminders are kept as history)."),
+});
+
+export const ListInvoicesSchema = z.object({
+  status: z.enum(LIST_STATUSES).optional().describe("Filter by status. viewed and overdue are derived from sent invoices."),
+  client_name: z.string().trim().max(200).optional().describe("Case-insensitive substring match on client name."),
+  limit: z.number().int().min(1).max(50).default(20).describe("Max rows (default 20, max 50)."),
+});
+
+export const SettingsSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  sender_name: z.string().trim().min(1).max(120),
+  email: z.email().max(254),
+  upi_id: z.union([
+    z.literal(""),
+    z.string().trim().regex(/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/, "UPI id looks like name@bank"),
+  ]),
+});
+
+export const NewWorkspaceSchema = z.object({
+  name: SettingsSchema.shape.name,
+  email: SettingsSchema.shape.email,
+  upi_id: SettingsSchema.shape.upi_id.optional(),
+});
+
+export type CreateInvoiceInput = z.infer<typeof CreateInvoiceSchema>;
+export type UpdateInvoiceInput = z.infer<typeof UpdateInvoiceSchema>;
+export type ListInvoicesInput = z.infer<typeof ListInvoicesSchema>;
+export type ReminderInput = z.infer<typeof ReminderSchema>;
+
+/** Flatten zod issues into one line Claude (or a person) can act on. */
+export function formatZodError(err: z.ZodError): string {
+  return err.issues
+    .slice(0, 6)
+    .map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message))
+    .join("; ");
+}

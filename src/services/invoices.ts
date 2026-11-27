@@ -72,6 +72,28 @@ function sortReminders(list: ReminderInput[]): ReminderInput[] {
   return [...list].sort((a, b) => a.days_from_due - b.days_from_due);
 }
 
+async function sameItems(env: Env, invoiceId: number, items: CreateInvoiceInput["items"]): Promise<boolean> {
+  const cur = await many<ItemRow>(env.DB, "SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY position", invoiceId);
+  return (
+    cur.length === items.length &&
+    cur.every((c, i) => c.description === items[i].description && c.quantity === (items[i].quantity ?? 1) && c.unit_price_paise === toPaise(items[i].unit_price))
+  );
+}
+
+/** Compares against reminders not yet sent (sent ones are history and are never replaced). */
+async function sameReminders(env: Env, invoiceId: number, list: ReminderInput[]): Promise<boolean> {
+  const cur = await many<ReminderRow>(
+    env.DB,
+    "SELECT * FROM reminders WHERE invoice_id = ? AND status != 'sent' ORDER BY days_from_due, position",
+    invoiceId,
+  );
+  const next = sortReminders(list);
+  return (
+    cur.length === next.length &&
+    cur.every((c, i) => c.days_from_due === next[i].days_from_due && c.tone === (next[i].tone ?? "polite") && c.subject === next[i].subject && c.body === next[i].body)
+  );
+}
+
 function checkDates(issue: string, due: string) {
   if (!isYmd(issue)) throw new UserError(`issue_date ${issue} is not a real date (use YYYY-MM-DD).`);
   if (!isYmd(due)) throw new UserError(`due_date ${due} is not a real date (use YYYY-MM-DD).`);
@@ -157,12 +179,13 @@ export async function updateInvoice(env: Env, ws: Workspace, input: UpdateInvoic
 
   const stmts: D1PreparedStatement[] = [];
   const ref = { id: inv.id };
-  if (input.items) {
+  // The dashboard sends the whole form on every save, so only treat lists as changed if their content differs.
+  if (input.items && !(await sameItems(env, inv.id, input.items))) {
     set.total_paise = totalOf(input.items);
     changed.push("line items");
     stmts.push(env.DB.prepare("DELETE FROM invoice_items WHERE invoice_id = ?").bind(inv.id), ...itemStmts(env, ref, input.items));
   }
-  if (input.reminders) {
+  if (input.reminders && !(await sameReminders(env, inv.id, input.reminders))) {
     changed.push("reminders");
     const keep = await one<{ n: number }>(env.DB, "SELECT COALESCE(MAX(position), 0) AS n FROM reminders WHERE invoice_id = ? AND status = 'sent'", inv.id);
     stmts.push(

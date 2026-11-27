@@ -3,6 +3,15 @@ export interface Env {
   APP_URL: string;
   EMAIL_FROM: string;
   RESEND_API_KEY?: string;
+  /** Google OAuth client (Sign in with Google + Gmail sending). Both unset = feature hidden. */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Key for encrypting stored Gmail refresh tokens. Falls back to GOOGLE_CLIENT_SECRET. */
+  TOKEN_SECRET?: string;
+  /** Shown on /privacy and /terms for data deletion requests. */
+  CONTACT_EMAIL?: string;
+  /** Google Search Console "HTML tag" code, to prove you own the site for Google brand verification. */
+  GOOGLE_SITE_VERIFICATION?: string;
 }
 
 export interface Workspace {
@@ -14,6 +23,10 @@ export interface Workspace {
   upi_id: string | null;
   next_invoice_seq: number;
   created_at: string;
+  google_sub?: string | null;
+  gmail_address?: string | null;
+  gmail_refresh_token?: string | null;
+  gmail_connected_at?: string | null;
 }
 
 /** Fixed key for the reviewer demo workspace (seed/demo.sql). Emails here are always simulated. */

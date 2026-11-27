@@ -1,5 +1,7 @@
-// Email delivery via Resend's REST API (plain HTTP, not AI). Without RESEND_API_KEY, runs in simulated mode.
+// Email delivery. Order: the workspace's own Gmail (if connected), then Resend (if RESEND_API_KEY is set),
+// otherwise simulated mode: the email is fully rendered and kept in the timeline, but not delivered.
 import { DEMO_TOKEN, type Env, type Workspace } from "../env";
+import { gmailConnected, sendViaGmail } from "./google";
 
 export interface EmailMessage {
   to: string;
@@ -13,11 +15,13 @@ export interface EmailResult {
   simulated: boolean;
   error?: string;
   id?: string;
+  via?: "gmail" | "resend";
 }
 
 export function isSimulated(env: Env, ws: Workspace): boolean {
   // The shared reviewer workspace never sends real email, so it cannot be used to spam anyone.
-  return !env.RESEND_API_KEY || ws.token === DEMO_TOKEN;
+  if (ws.token === DEMO_TOKEN) return true;
+  return !gmailConnected(env, ws) && !env.RESEND_API_KEY;
 }
 
 /** "Riya Sharma via Chaser <onboarding@resend.dev>" */
@@ -30,6 +34,7 @@ function fromHeader(env: Env, ws: Workspace): string {
 
 export async function sendEmail(env: Env, ws: Workspace, msg: EmailMessage): Promise<EmailResult> {
   if (isSimulated(env, ws)) return { ok: true, simulated: true };
+  if (gmailConnected(env, ws)) return sendViaGmail(env, ws, msg);
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -45,7 +50,7 @@ export async function sendEmail(env: Env, ws: Workspace, msg: EmailMessage): Pro
     });
     const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
     if (!res.ok) return { ok: false, simulated: false, error: (data.message || `Email provider returned ${res.status}`).slice(0, 300) };
-    return { ok: true, simulated: false, id: data.id };
+    return { ok: true, simulated: false, id: data.id, via: "resend" };
   } catch {
     return { ok: false, simulated: false, error: "Could not reach the email provider" };
   }

@@ -40,25 +40,39 @@ function ribbon(inv: InvoiceRow): { cls: string; text: string } {
 }
 
 const STYLE = `<style>
-body{background:var(--bg)}
-.doc{max-width:780px;margin:0 auto;padding:28px 16px 48px}
-.rib{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 18px;border-radius:12px 12px 0 0;font-weight:700;font-size:15px}
-.rib.due{background:var(--info-soft);color:var(--info)}.rib.overdue{background:var(--danger-soft);color:var(--danger)}.rib.paid{background:var(--accent-soft);color:var(--accent)}.rib.cancelled{background:var(--surface-2);color:var(--muted)}
-.paper{border-radius:0 0 12px 12px;border-top:0}
-.ihead{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
-.from{font-size:22px;font-weight:700;letter-spacing:-.01em}
-.lbl{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);font-weight:600}
-.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:26px 0}
-.lines th:last-child,.lines td:last-child{text-align:right}.lines td{font-variant-numeric:tabular-nums}
-.grand{display:flex;justify-content:space-between;align-items:baseline;padding:16px 14px 0;border-top:2px solid var(--text);margin-top:4px}
-.grand b{font-size:28px;letter-spacing:-.02em}
-.pay{display:grid;grid-template-columns:auto 1fr;gap:22px;align-items:center;margin-top:18px}
-.qr{background:#fff;border-radius:12px;padding:8px;border:1px solid var(--border);line-height:0}
-.qr svg{width:188px;height:188px}
-.preview{background:var(--warn-soft);color:var(--text);padding:10px 16px;border-radius:10px;margin-bottom:14px;font-size:14px}
-.thanks{display:none}.claimed .thanks{display:block}.claimed .claim-btn{display:none}
-@media (max-width:620px){.meta{grid-template-columns:1fr 1fr}.pay{grid-template-columns:1fr;justify-items:center;text-align:center}.from{font-size:19px}.grand b{font-size:24px}}
-@media print{body{background:#fff;color:#000}.noprint{display:none!important}.card{box-shadow:none;border-color:#ddd}.doc{padding:0}.rib{border:1px solid #ddd}}
+.docw{max-width:820px;margin:0 auto;padding:28px 20px 56px}
+.rib{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 2px 14px;font-size:14px}
+.rib .st{display:inline-flex;align-items:center;gap:8px;font-weight:500}
+.rib .st::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.rib.due .st{color:var(--text)}.rib.overdue .st{color:var(--danger)}.rib.paid .st{color:var(--ok)}.rib.cancelled .st{color:var(--muted)}
+.paper{position:relative;background:var(--surface);border:1px solid var(--border);box-shadow:0 1px 0 var(--border),0 24px 50px -30px rgba(40,30,10,.35);padding:48px 52px 44px}
+.ihead{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.ttl{font-family:var(--serif);font-size:46px;line-height:1;letter-spacing:-.02em;font-weight:400}
+.from{text-align:right;font-size:14px}.from b{font-weight:500;font-size:16px;display:block}
+.meta{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:20px;margin:36px 0 30px;padding:16px 0;border-top:1px solid var(--text);border-bottom:1px solid var(--border)}
+.meta .v{margin-top:5px;font-size:15px}
+.for{font-family:var(--serif);font-size:22px;margin-bottom:12px}
+.lines th{padding:8px 0;border-bottom:1px solid var(--border)}.lines td{padding:13px 0;font-variant-numeric:tabular-nums}
+.lines th+th,.lines td+td{padding-left:16px}
+.lines th:last-child,.lines td:last-child{text-align:right}
+.grand{display:flex;justify-content:flex-end;align-items:baseline;gap:28px;padding:18px 0 0;border-top:1px solid var(--text);margin-top:2px}
+.grand b{font-family:var(--serif);font-weight:500;font-size:34px;letter-spacing:-.015em;border-bottom:3px double var(--text);line-height:1.15}
+.notes{margin-top:34px;padding-top:16px;border-top:1px solid var(--border);max-width:36em}
+.grand .stamp{margin-right:auto;font-size:24px;align-self:center}
+.stamp.paid{color:var(--ok)}.stamp.overdue{color:var(--danger)}.stamp.cancelled{color:var(--muted)}
+.slip{margin-top:22px;background:var(--surface);border:1px solid var(--border);padding:28px 32px;border-top:1px dashed var(--border-strong)}
+.slip h2{font-size:26px;font-weight:400}
+.pay{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:center;margin-top:20px}
+.qr{background:#fff;padding:8px;border:1px solid var(--border);line-height:0}
+.qr svg{width:176px;height:176px}
+.apps{font-size:13px;color:var(--faint);margin-top:12px}
+.claimrow{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:24px;padding-top:18px;border-top:1px solid var(--border)}
+.preview{border-left:3px solid var(--warn);background:var(--warn-soft);padding:10px 16px;margin-bottom:18px;font-size:14px}
+.thanks{display:none}.claimed .thanks{display:block}.claimed .claim-btn,.claimed .claim-q{display:none}
+.by{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:30px;color:var(--faint);font-size:13px}
+@media (max-width:680px){.paper{padding:30px 22px 28px}.ttl{font-size:36px}.from{text-align:left}.meta{grid-template-columns:1fr 1fr}.grand{flex-wrap:wrap;gap:16px}.grand .stamp{font-size:18px}
+.slip{padding:22px 20px}.pay{grid-template-columns:1fr;justify-items:center;text-align:center}.grand b{font-size:28px}.lines th+th,.lines td+td{padding-left:10px}}
+@media print{body{background:#fff;color:#000}.noprint{display:none!important}.paper{box-shadow:none;border:0;padding:0}.docw{padding:0}.stamp{mix-blend-mode:normal}}
 </style>`;
 
 export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean }): string {
@@ -67,6 +81,10 @@ export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opt
   const showUpi = payable && inv.currency === "INR" && !!ws.upi_id;
   const link = showUpi ? upiLink(ws, inv) : "";
   const claimed = !!inv.client_claimed_paid_at && inv.status === "sent";
+  const stamp =
+    inv.status === "paid" ? `<span class="stamp paid">Paid</span>`
+    : inv.status === "cancelled" ? `<span class="stamp cancelled">Cancelled</span>`
+    : rb.cls === "overdue" ? `<span class="stamp overdue">Overdue</span>` : "";
 
   const rows = items
     .map(
@@ -76,38 +94,41 @@ export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opt
 
   const payBlock = !payable
     ? ""
-    : `<section class="card pad noprint${claimed ? " claimed" : ""}" id="paybox" style="margin-top:16px">
-  <h2>Pay ${escape(formatINR(inv.total_paise))}</h2>
+    : `<section class="slip noprint${claimed ? " claimed" : ""}" id="paybox">
+  <p class="label">Payment</p>
+  <h2 style="margin-top:8px">Pay ${escape(formatINR(inv.total_paise))} to ${escape(ws.sender_name)}</h2>
   ${
     showUpi
       ? `<div class="pay"><div class="qr">${qrSvg(link)}</div><div>
-      <p class="muted">Scan with any UPI app (GPay, PhonePe, Paytm, BHIM), or tap below on your phone.</p>
-      <a class="btn btn-primary" style="margin-top:14px" href="${escape(link)}">Pay with UPI app</a>
-      <p class="small muted" style="margin-top:12px">UPI id: <span class="mono" id="upi">${escape(ws.upi_id)}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p></div></div>`
-      : `<p class="muted" style="margin-top:6px">Please pay using the details in the notes above, or reply to the invoice email.</p>`
+      <p class="muted">Scan the code with any UPI app. On your phone, tap the button and the amount is filled in for you.</p>
+      <a class="btn btn-primary" style="margin-top:16px;height:44px;padding:0 20px" href="${escape(link)}">Open my UPI app</a>
+      <p class="small muted" style="margin-top:14px">UPI id <span class="mono" id="upi" style="color:var(--text)">${escape(ws.upi_id)}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p>
+      <p class="apps">GPay · PhonePe · Paytm · BHIM · any bank app</p></div></div>`
+      : `<p class="muted" style="margin-top:8px">Please pay using the details in the notes above, or reply to the email this came with.</p>`
   }
-  <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
-    <button class="btn claim-btn" id="claim" type="button">I've paid</button>
-    <p class="thanks banner banner-ok" role="status">Thanks, ${escape(ws.sender_name)} will confirm your payment.</p>
+  <div class="claimrow">
+    <span class="claim-q muted small">Already paid?</span><button class="btn claim-btn" id="claim" type="button">I've paid</button>
+    <p class="thanks banner banner-ok" role="status" style="flex:1">Thanks, ${escape(ws.sender_name)} will confirm your payment.</p>
   </div>
 </section>`;
 
-  const body = `<div class="doc">
-${opts.ownerPreview && inv.status === "draft" ? `<div class="preview noprint"><b>Preview.</b> Your client can't see this page until you press Send. Visits by you aren't counted as views.</div>` : ""}
-<div class="rib ${rb.cls}"><span>${escape(rb.text)}</span><span class="noprint row" style="gap:8px"><button class="btn btn-sm" onclick="window.print()">Download PDF</button></span></div>
-<article class="card pad paper">
-  <div class="ihead"><div><div class="from">${escape(ws.sender_name)}</div><div class="muted small">${escape(ws.email)}</div></div>
-  <div style="text-align:right"><div class="lbl">Invoice</div><div class="mono" style="font-size:16px;font-weight:700">${escape(inv.number)}</div></div></div>
-  <div class="meta"><div><div class="lbl">Billed to</div><div style="font-weight:600;margin-top:3px">${escape(inv.client_name)}</div></div>
-  <div><div class="lbl">Issued</div><div style="margin-top:3px">${escape(fmtDate(inv.issue_date))}</div></div>
-  <div><div class="lbl">Due</div><div style="margin-top:3px;font-weight:600">${escape(fmtDate(inv.due_date))}</div></div></div>
-  <h2 style="margin-bottom:10px">${escape(inv.title)}</h2>
+  const body = `<div class="docw">
+${opts.ownerPreview && inv.status === "draft" ? `<div class="preview noprint"><b>Preview.</b> Your client can't open this page until you press Send. Your own visits are never counted as views.</div>` : ""}
+<div class="rib ${rb.cls}"><span class="st">${escape(rb.text)}</span><span class="noprint"><button class="btn btn-sm btn-ghost" onclick="window.print()">Save as PDF</button></span></div>
+<article class="paper">
+  <div class="ihead"><div><div class="ttl">Invoice</div><div class="mono muted" style="margin-top:10px;font-size:14px">${escape(inv.number)}</div></div>
+  <div class="from"><b>${escape(ws.sender_name)}</b><span class="muted">${escape(ws.email)}</span></div></div>
+  <div class="meta"><div><div class="label">Billed to</div><div class="v" style="font-weight:500">${escape(inv.client_name)}</div></div>
+  <div><div class="label">Issued</div><div class="v">${escape(fmtDate(inv.issue_date))}</div></div>
+  <div><div class="label">Due</div><div class="v" style="font-weight:500">${escape(fmtDate(inv.due_date))}</div></div>
+  <div><div class="label">Amount</div><div class="v num">${escape(formatINR(inv.total_paise))}</div></div></div>
+  <div class="for">${escape(inv.title)}</div>
   <table class="lines"><thead><tr><th>Description</th><th class="hide-sm">Qty</th><th class="hide-sm">Rate</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table>
-  <div class="grand"><span class="muted">Total due</span><b class="num">${escape(formatINR(inv.total_paise))}</b></div>
-  ${inv.notes ? `<div style="margin-top:24px"><div class="lbl">Notes</div><p style="margin-top:6px;white-space:pre-wrap">${escape(inv.notes)}</p></div>` : ""}
+  <div class="grand">${stamp}<span class="muted">Total due</span><b class="num">${escape(formatINR(inv.total_paise))}</b></div>
+  ${inv.notes ? `<div class="notes"><div class="label">Notes</div><p style="margin-top:8px;white-space:pre-wrap">${escape(inv.notes)}</p></div>` : ""}
 </article>
 ${payBlock}
-<p class="center faint small" style="margin-top:26px"><span style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle">${LOGO.replace('width="26" height="26"', 'width="16" height="16"')} Sent via Chaser on behalf of ${escape(ws.sender_name)}</span></p>
+<p class="by">${LOGO.replace('width="22" height="22"', 'width="15" height="15"')} Sent with Chaser on behalf of ${escape(ws.sender_name)}</p>
 </div>`;
 
   const script = `var b=document.getElementById('claim');if(b)b.addEventListener('click',function(){b.disabled=true;
@@ -121,7 +142,7 @@ export function notAvailablePage(): string {
   return page({
     title: "Not available",
     bare: true,
-    body: `<div class="doc center" style="padding:90px 16px"><div style="display:inline-block">${LOGO}</div><h1 style="margin-top:16px">Not available</h1><p class="muted" style="margin-top:8px">This invoice link doesn't exist or isn't ready yet. Please check with the sender.</p></div>`,
+    body: `<div class="docw" style="padding-top:96px"><p class="label">Chaser</p><h1 style="margin-top:14px;font-size:42px">This invoice isn't available.</h1><p class="muted" style="margin-top:12px;font-size:17px">The link may be mistyped, or the invoice hasn't been sent yet. Please check with whoever sent it to you.</p></div>`,
     head: STYLE,
   });
 }

@@ -14,6 +14,10 @@ crons = ["0 * * * *"]
 # Public base URL. If left as the placeholder, the app falls back to the request origin.
 APP_URL = "https://chaser.prashanth-tiwari.workers.dev"
 EMAIL_FROM = "Chaser <onboarding@resend.dev>"
+# Shown on /privacy and /terms for deletion requests. Google requires a way to contact you.
+CONTACT_EMAIL = "tiwariprashanth.2905@gmail.com"
+# Google Search Console > URL prefix > HTML tag: only the content="..." value goes here.
+GOOGLE_SITE_VERIFICATION = "HxtprPWAAs_AM1RWHnDEJ9qVjxVEywSwi2KLdaeG5xU"
 
 [observability]
 enabled = true

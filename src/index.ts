@@ -2,12 +2,13 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { appUrl, DEMO_TOKEN, type Env, type Workspace } from "./env";
-import { workspaceByToken, randomId, run } from "./db";
+import { workspaceByToken, randomId, run, one } from "./db";
 import { nowISO } from "./services/dates";
 import { UpdateInvoiceSchema, SettingsSchema, NewWorkspaceSchema, formatZodError } from "./services/schemas";
 import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
 import { sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
 import { isSimulated } from "./services/email";
+import { googleConfigured, gmailConnected, authUrl, exchangeCode, encryptToken, disconnectGmail } from "./services/google";
 import { handleMcp, rpcResponse, CORS_HEADERS } from "./mcp/handler";
 import { errorPage } from "./web/layout";
 import { landingPage, loginPage } from "./web/landing";
@@ -15,6 +16,7 @@ import { dashboardPage, rowsForClient, statsForClient } from "./web/dashboard";
 import { editorPage } from "./web/editor";
 import { publicPage, notAvailablePage } from "./web/publicPage";
 import { settingsPage } from "./web/settings";
+import { privacyPage, termsPage } from "./web/legal";
 
 type App = { Bindings: Env; Variables: { ws: Workspace } };
 type C = Context<App>;
@@ -24,7 +26,7 @@ const COOKIE = "ck";
 const base = (c: C) => appUrl(c.env, new URL(c.req.url).origin);
 const mcpUrl = (c: C, ws: Workspace) => `${base(c)}/mcp/${ws.token}`;
 const CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const BOT_UA = /bot|crawler|spider|preview|facebookexternalhit|whatsapp|headless|slurp/i;
 
 function login(c: C, token: string) {
@@ -41,11 +43,14 @@ app.use("*", async (c, next) => {
     c.res.headers.set("X-Frame-Options", "DENY");
     if ((c.res.headers.get("content-type") || "").includes("text/html")) c.res.headers.set("Content-Security-Policy", CSP);
   }
-  if (/^\/(app|api|mcp|i)(\/|$)/.test(p) || p === "/login") c.res.headers.set("Cache-Control", "no-store");
+  if (/^\/(app|api|mcp|i|auth)(\/|$)/.test(p) || p === "/login") c.res.headers.set("Cache-Control", "no-store");
 });
 
 app.get("/health", (c) => c.json({ ok: true }));
-app.get("/robots.txt", (c) => c.text("User-agent: *\nDisallow: /\n"));
+app.get("/privacy", (c) => c.html(privacyPage(c.env.CONTACT_EMAIL ?? "")));
+app.get("/terms", (c) => c.html(termsPage(c.env.CONTACT_EMAIL ?? "")));
+// Only the home, privacy and terms pages are public. Dashboards, the API, connector and pay pages stay out of search.
+app.get("/robots.txt", (c) => c.text("User-agent: *\nAllow: /$\nAllow: /privacy\nAllow: /terms\nDisallow: /\n"));
 app.all("/.well-known/*", (c) => c.json({ error: "not_found" }, 404)); // no OAuth: authless connector
 
 /* ---------- MCP (the connector URL is the credential) ---------- */
@@ -59,13 +64,13 @@ app.all("/mcp/:token", async (c) => {
 });
 
 /* ---------- Landing, signup, login ---------- */
-app.get("/", (c) => c.html(landingPage()));
+app.get("/", (c) => c.html(landingPage({ google: googleConfigured(c.env), siteVerification: c.env.GOOGLE_SITE_VERIFICATION })));
 
 app.post("/workspaces", async (c) => {
   const form = await c.req.parseBody();
   const values = { name: String(form.name ?? "").trim(), email: String(form.email ?? "").trim(), upi_id: String(form.upi_id ?? "").trim() };
   const parsed = NewWorkspaceSchema.safeParse(values);
-  if (!parsed.success) return c.html(landingPage({ error: formatZodError(parsed.error), values }), 400);
+  if (!parsed.success) return c.html(landingPage({ error: formatZodError(parsed.error), values, google: googleConfigured(c.env) }), 400);
   const token = randomId(32);
   await run(
     c.env.DB,
@@ -76,17 +81,93 @@ app.post("/workspaces", async (c) => {
   return c.redirect("/app?welcome=1", 303);
 });
 
-app.get("/login", (c) => c.html(loginPage()));
+app.get("/login", (c) => c.html(loginPage(undefined, googleConfigured(c.env))));
 app.post("/login", async (c) => {
   const form = await c.req.parseBody();
   let key = String(form.key ?? "").trim();
   const fromUrl = key.match(/\/mcp\/([^/?#\s]+)/);
   if (fromUrl) key = fromUrl[1];
   const ws = await workspaceByToken(c.env.DB, key);
-  if (!ws) return c.html(loginPage("That key doesn't match any workspace. Check for missing characters."), 401);
+  if (!ws) return c.html(loginPage("That key doesn't match any workspace. Check for missing characters.", googleConfigured(c.env)), 401);
   login(c, ws.token);
   return c.redirect("/app", 303);
 });
+/* ---------- Sign in with Google + Connect Gmail ---------- */
+// mode=login: find or create the workspace for this Google account. mode=connect: attach Gmail to the logged-in workspace.
+// CSRF: a random state is kept in a short-lived HttpOnly cookie and must match what Google sends back.
+const STATE_COOKIE = "gst";
+app.get("/auth/google", async (c) => {
+  if (!googleConfigured(c.env)) return c.html(errorPage(404, "Google sign-in isn't set up", "Log in with your workspace key instead."), 404);
+  const mode = c.req.query("mode") === "connect" ? "connect" : "login";
+  let hint: string | undefined;
+  if (mode === "connect") {
+    const ws = await workspaceByToken(c.env.DB, getCookie(c, COOKIE));
+    if (!ws) return c.redirect("/login", 303);
+    if (ws.token === DEMO_TOKEN) return c.redirect("/app/settings?gmail=demo", 303);
+    hint = ws.gmail_address ?? ws.email;
+  }
+  const state = randomId(32);
+  setCookie(c, STATE_COOKIE, `${state}.${mode}`, { httpOnly: true, secure: true, sameSite: "Lax", path: "/auth", maxAge: 600 });
+  return c.redirect(authUrl(c.env, base(c), state, hint), 302);
+});
+
+app.get("/auth/google/callback", async (c) => {
+  const [savedState, mode] = (getCookie(c, STATE_COOKIE) || "").split(".");
+  deleteCookie(c, STATE_COOKIE, { path: "/auth", secure: true });
+  const g = googleConfigured(c.env);
+  const failLogin = (msg: string) => c.html(loginPage(msg, g), 400);
+  const toSettings = (code: string) => c.redirect(`/app/settings?gmail=${code}`, 303);
+  if (!g) return failLogin("Google sign-in isn't set up on this server.");
+  if (c.req.query("error")) return mode === "connect" ? toSettings("denied") : failLogin("Google sign-in was cancelled.");
+  const state = c.req.query("state") || "";
+  if (!savedState || state.length !== savedState.length || state !== savedState) return failLogin("That sign-in attempt expired. Please try again.");
+
+  let id;
+  try {
+    id = await exchangeCode(c.env, c.req.query("code") || "", base(c));
+  } catch (e) {
+    console.error("google callback:", e instanceof Error ? e.message : "unknown");
+    return mode === "connect" ? toSettings("error") : failLogin("Google sign-in failed. Please try again.");
+  }
+
+  let ws: Workspace | null;
+  let isNew = false;
+  if (mode === "connect") {
+    ws = await workspaceByToken(c.env.DB, getCookie(c, COOKIE));
+    if (!ws) return c.redirect("/login", 303);
+    if (ws.token === DEMO_TOKEN) return toSettings("demo");
+    if (ws.google_sub && ws.google_sub !== id.sub) return toSettings("mismatch");
+    const other = await one<{ id: number }>(c.env.DB, "SELECT id FROM workspaces WHERE google_sub = ? AND id != ?", id.sub, ws.id);
+    if (other) return toSettings("taken");
+    if (!ws.google_sub) await run(c.env.DB, "UPDATE workspaces SET google_sub = ? WHERE id = ?", id.sub, ws.id);
+  } else {
+    ws = await one<Workspace>(c.env.DB, "SELECT * FROM workspaces WHERE google_sub = ?", id.sub);
+    if (!ws) {
+      isNew = true;
+      const token = randomId(32);
+      await run(
+        c.env.DB,
+        "INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at, google_sub) VALUES (?, ?, ?, ?, NULL, ?, ?)",
+        id.name, id.email, token, id.name, nowISO(), id.sub,
+      );
+      ws = (await workspaceByToken(c.env.DB, token))!;
+    }
+  }
+
+  if (id.canSend && id.refreshToken) {
+    await run(
+      c.env.DB,
+      "UPDATE workspaces SET gmail_address = ?, gmail_refresh_token = ?, gmail_connected_at = ? WHERE id = ?",
+      id.email, await encryptToken(c.env, id.refreshToken), nowISO(), ws.id,
+    );
+    ws = { ...ws, gmail_address: id.email, gmail_refresh_token: "set" };
+  }
+  login(c, ws.token);
+  if (mode === "connect") return toSettings(gmailConnected(c.env, ws) ? "connected" : "nosend");
+  if (!gmailConnected(c.env, ws)) return toSettings("nosend");
+  return c.redirect(isNew ? "/app?welcome=1" : "/app", 303);
+});
+
 app.get("/demo", async (c) => {
   const ws = await workspaceByToken(c.env.DB, DEMO_TOKEN);
   if (!ws) return c.html(errorPage(404, "Demo not set up", "The demo workspace hasn't been seeded yet."), 404);
@@ -141,7 +222,15 @@ app.get("/app", async (c) => {
   const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
   return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats));
 });
-app.get("/app/settings", (c) => c.html(settingsPage(c.get("ws"), mcpUrl(c, c.get("ws")), isSimulated(c.env, c.get("ws")))));
+app.get("/app/settings", (c) => {
+  const ws = c.get("ws");
+  return c.html(settingsPage(ws, mcpUrl(c, ws), isSimulated(c.env, ws), {
+    google: googleConfigured(c.env),
+    gmail: gmailConnected(c.env, ws) ? ws.gmail_address! : null,
+    demo: ws.token === DEMO_TOKEN,
+    notice: c.req.query("gmail") ?? null,
+  }));
+});
 app.get("/app/invoices/:number", async (c) => {
   const ws = c.get("ws");
   const d = await getInvoice(c.env, ws, c.req.param("number"));
@@ -168,6 +257,7 @@ app.post("/api/invoices/:number/send", (c) => api(c, () => sendInvoice(c.env, c.
 app.post("/api/invoices/:number/remind", (c) => api(c, () => sendNextReminderNow(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
 app.post("/api/invoices/:number/paid", (c) => api(c, async () => ({ already: (await markPaid(c.env, c.get("ws"), c.req.param("number"), "you")).already })));
 app.post("/api/invoices/:number/cancel", (c) => api(c, async () => (await cancelInvoice(c.env, c.get("ws"), c.req.param("number"), "you"), {})));
+app.post("/api/gmail/disconnect", (c) => api(c, async () => (await disconnectGmail(c.env, c.get("ws")), {})));
 app.post("/api/settings", (c) =>
   api(c, async () => {
     const parsed = SettingsSchema.safeParse(await jsonBody(c));

@@ -38,6 +38,12 @@ Open the dashboard. The draft appears within 8 seconds without a refresh and is 
 
 Then ask Claude *"Has Acme paid?"* and it reads the live status back.
 
+**5. Optional: send a real email from your own Gmail**
+The demo never delivers email. To see real delivery, open `/login` and click **Continue with Google**. You get your own empty workspace, and invoices are sent **from your Gmail**. There's nothing to set up on your side.
+- Google will say *"Google hasn't verified this app"*, because this is an assignment, not a published product. Click **Advanced**, then **Go to Chaser**.
+- Keep the **Send email on your behalf** box ticked. Chaser asks for permission to send only; it can never read your mail. You can disconnect any time in **Settings**, which revokes the access at Google.
+- Your new workspace has its own connector URL in **Settings**. Add it to Claude the same way as in step 2, ask for an invoice with a second email address of yours as the client, then press **Send**. The email arrives in that inbox, and it also appears in your Gmail **Sent** folder.
+
 ## What Claude can and can't do
 
 | Tool | What it does |
@@ -79,3 +85,42 @@ npx wrangler secret put RESEND_API_KEY     # optional: real email delivery (othe
 ```
 
 `npm test` bundles the real Worker and runs it against an in-memory SQLite copy of D1. It covers the MCP protocol, every tool, the dashboard API, the pay page, view tracking, sending, the cron, auth, CSRF and XSS escaping. It also syntax-checks every inline browser script.
+
+## Sign in with Google and real Gmail sending (optional)
+
+With a Google OAuth client configured, users can **Continue with Google** to sign up or log in. Chaser then sends invoices and reminders **from their own Gmail** to any client address, and replies land in their inbox. Without it, everything still works with workspace keys, and email stays in test mode.
+
+- **Scopes:** `openid email profile` plus `gmail.send` only. Chaser can send, never read.
+- **Storage:** refresh tokens are encrypted with AES-GCM before they're stored in D1.
+- **Disconnect:** revokes the token at Google and deletes it.
+- **Demo workspace:** never sends real email.
+
+**Google Cloud setup (free, about 10 minutes):**
+1. At [console.cloud.google.com](https://console.cloud.google.com), create a project.
+2. Go to **APIs & Services → Library** and enable the **Gmail API**.
+3. Open **Google Auth Platform → Get started**. Enter the app name *Chaser* and your support email, choose Audience **External**, and finish.
+4. Under **Data access → Add or remove scopes**, add `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile` and `.../auth/gmail.send`.
+5. Under **Audience → Test users**, add every Google account that will sign in (yours, and the reviewer's).
+6. Under **Clients → Create client**, choose **Web application** and add these authorized redirect URIs:
+   - `http://localhost:8787/auth/google/callback`
+   - `https://chaser.prashanth-tiwari.workers.dev/auth/google/callback`
+7. Copy the Client ID and Client secret.
+
+**Run locally:** create `.dev.vars` (git ignores it) with these lines:
+```
+GOOGLE_CLIENT_ID=...apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=...
+TOKEN_SECRET=any-long-random-string
+```
+Then run `npm run local` and open http://localhost:8787/login.
+
+**Deploy:**
+```
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put TOKEN_SECRET
+npm run db:migrate:google
+npm run deploy
+```
+
+> While the app's publishing status is **Testing**, Google expires refresh tokens after 7 days. When that happens, the next send fails with "Reconnect Gmail in Settings", and the invoice stays a draft. To avoid this, set the status to **In production** without applying for verification. Users then see a "Google hasn't verified this app" screen (click Advanced, then continue), the limit stays at 100 users, and tokens stop expiring.

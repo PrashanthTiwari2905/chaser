@@ -1,144 +1,511 @@
 # Chaser
 
-**Claude writes the invoice. Chaser chases the payment.** A payment-chasing service for freelancers and small businesses in India that works from the Claude you already pay for.
+**Claude writes the invoice. Chaser chases the payment.**
+
+Chaser is a payment-chasing service for freelancers and small businesses in India. You ask Claude for an invoice in plain words. Chaser stores it as a draft, and you review it and press Send. From then on, Chaser hosts a UPI pay page, sends polite-then-firm reminders on schedule, notices when the client opens the invoice, and stops chasing the moment you're paid.
 
 **Live app:** https://chaser.prashanth-tiwari.workers.dev
 
-> **No AI inside.** Chaser has no OpenAI, Anthropic or other AI SDKs or keys. Claude (on the customer's own plan) does all the thinking and writing over MCP. Chaser stores, hosts, schedules and sends.
+> **No AI inside.** Chaser has no OpenAI, Anthropic or other AI SDKs or API keys. Claude, on the customer's own plan, does all the thinking and writing over MCP. Chaser stores, hosts, schedules and sends.
 
-## For reviewers: try it in 2 minutes
+---
 
-**1. Log in to the demo workspace**
-Open `/demo`, or open `/login`, click **Log in with a workspace key** and paste:
+## Contents
+
+1. [Try it in 2 minutes](#try-it-in-2-minutes)
+2. [What Claude can and can't do](#what-claude-can-and-cant-do)
+3. [Architecture](#architecture)
+4. [How it flows](#how-it-flows)
+5. [Data model](#data-model)
+6. [Email delivery](#email-delivery)
+7. [Sign-up and login](#sign-up-and-login)
+8. [Security and correctness](#security-and-correctness)
+9. [Project structure](#project-structure)
+10. [Run it locally](#run-it-locally)
+11. [Tests](#tests)
+12. [Deploy your own](#deploy-your-own)
+13. [Configuration reference](#configuration-reference)
+14. [Limits and known caveats](#limits-and-known-caveats)
+
+---
+
+## Try it in 2 minutes
+
+### 1. Open the demo workspace
+Open **https://chaser.prashanth-tiwari.workers.dev/demo**. Or go to `/login`, click **Log in with a workspace key**, and paste:
 
 ```
 demo-chaser-reviewer-2026-key-0001
 ```
 
-The demo has 3 invoices already: one paid, one overdue with reminders sent, and one where the client pressed "I've paid". Email in the demo workspace is always **simulated**: every email is fully rendered into the invoice timeline but never delivered, so you can try Send safely.
+The demo already has three invoices: one paid, one overdue with two reminders sent, and one where the client pressed "I've paid". **Email in the demo is always simulated:** every email is written out in full in the invoice's history but never delivered, so Send is safe to try.
 
-**2. Connect Claude**
-In Claude, open **Settings → Connectors → Add custom connector**. Menu names change sometimes, so check Claude's help page on custom connectors if you can't find it. Name it **Chaser** and paste:
+### 2. Connect Claude
+In Claude, open **Settings → Connectors → Add custom connector**, name it **Chaser**, choose **No sign-in**, and paste:
 
 ```
 https://chaser.prashanth-tiwari.workers.dev/mcp/demo-chaser-reviewer-2026-key-0001
 ```
 
-No OAuth is needed. Then enable Chaser in a chat from the tools menu.
+Then switch Chaser on in a chat from the tools menu.
 
-**3. Ask Claude**
+### 3. Ask Claude
 
 > Create an invoice for Acme Corp, ₹85,000 for April design work, due in 15 days, with three reminders that get firmer.
 
-**4. Review, edit, send**
-Open the dashboard. The draft appears within 8 seconds without a refresh and is marked **NEW**. Open it, change a line item or a reminder, then press **Send invoice**. After that you can:
-- open the client pay page in a private window (with UPI QR) and watch the view count go up,
-- press **Send next reminder now** (the real scheduler runs every hour),
-- press **I've paid** on the pay page, then **Confirm** in the dashboard.
+### 4. Review, edit, send
+Open the dashboard. The draft appears within 8 seconds, without a refresh, and is marked **NEW**. Open it, change anything, and press **Send invoice**. Then:
+- Open the client pay page in a private window. You'll see the UPI QR, and the view count goes up.
+- Press **Send next reminder now**. The real scheduler also runs every hour.
+- Press **I've paid** on the pay page, then **Confirm** in the dashboard, or ask Claude to mark it paid.
+- Ask Claude *"Who still owes me money?"* It reads the live status back.
 
-Then ask Claude *"Has Acme paid?"* and it reads the live status back.
+### 5. Optional: real email delivery
+The demo never delivers email. To see real delivery:
+1. On `/login`, click **Continue with Google**, or enter your email and use **Email me a login code**. Either one gives you your own empty workspace.
+2. In **Settings**, add your UPI id and copy your connector URL. Add the URL to Claude as in step 2.
+3. Ask Claude for an invoice, set the client email to **another address of yours**, and press **Send**. The email arrives as **"Your Name via Chaser"**, and pressing Reply addresses it to you.
 
-**5. Optional: sign up with Google and send a real email from your own Gmail**
-The demo never delivers email. To see real delivery, follow these steps. There's nothing to set up on your side.
-1. Open `/` and click **Continue with Google**. This is a normal Google sign-in that only asks for your name and email. You get your own empty workspace.
-2. Go to **Settings → Email → Connect Gmail**. Google will say *"Google hasn't verified this app"*, because this is an assignment, not a reviewed product. Click **Advanced → Go to Chaser**, and keep **Send email on your behalf** ticked. Chaser can only send; it can never read your mail. **Disconnect Gmail** in Settings revokes the access.
-3. Your workspace has its own connector URL in **Settings**. Add it to Claude as in step 2 above, then ask for an invoice with a second email address of yours as the client, and press **Send**. The email arrives from your Gmail, and it also appears in your **Sent** folder.
+> These emails are real. Please only send to addresses you own.
+
+---
 
 ## What Claude can and can't do
 
-| Tool | What it does |
+| MCP tool | What it does |
 |---|---|
-| `create_invoice` | Creates a **draft** with line items and a reminder sequence that Claude writes |
-| `update_invoice` | Edits a draft or sent invoice; reschedules reminders when the due date changes |
-| `list_invoices` | Lists invoices with filters: draft, sent, viewed, overdue, paid, cancelled |
-| `get_invoice` | Full detail: views, reminders sent and pending, recent activity |
-| `mark_paid` | Marks an invoice paid and stops reminders (safe to repeat) |
+| `create_invoice` | Creates a **draft**, with line items and a reminder sequence that Claude writes in the user's voice |
+| `update_invoice` | Edits a draft or sent invoice. Changing the due date reschedules pending reminders |
+| `list_invoices` | Lists invoices, filtered by draft, sent, viewed, overdue, paid or cancelled |
+| `get_invoice` | Full detail: views, reminders sent and pending, recent activity, and whether the client says they've paid |
+| `mark_paid` | Marks an invoice paid and cancels its pending reminders. Safe to repeat |
 
-**Human in the loop:** Claude can never email a client. Only a person pressing **Send** in the dashboard can.
+**Human in the loop:** there is no "send" tool. Claude can draft, edit, read and mark invoices paid, but only a person pressing **Send** in the dashboard can email a client.
 
-## How it works
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    U["Business owner<br/>browser"]
+    CL["Claude<br/>user's own plan"]
+    C["Client<br/>opens the emailed link"]
+
+    subgraph CF["Cloudflare Worker: Chaser"]
+        AUTH["Sign-in<br/>/login · /auth/google"]
+        WEB["Dashboard + editor<br/>/app · /api"]
+        MCP["MCP server<br/>POST /mcp/:token"]
+        PAY["Pay page<br/>/i/:publicId · UPI QR"]
+        CRON["Cron<br/>every hour"]
+        SVC["Services<br/>invoices · reminders · email · login codes"]
+        DB[("D1 · SQLite<br/>workspaces · invoices · items<br/>reminders · events · login_codes")]
+    end
+
+    GO["Google sign-in<br/>OpenID Connect"]
+    SMTP["Gmail SMTP · smtp.gmail.com:465<br/>delivers to the client's inbox<br/>as 'Name via Chaser'"]
+
+    U --> AUTH
+    U --> WEB
+    CL -- "tools/call" --> MCP
+    C --> PAY
+    AUTH --> SVC
+    WEB --> SVC
+    MCP --> SVC
+    PAY --> SVC
+    CRON --> SVC
+    SVC <--> DB
+    AUTH <--> GO
+    SVC -- "invoices, reminders, login codes" --> SMTP
+```
+
+| Layer | Choice | Why |
+|---|---|---|
+| Runtime | Cloudflare Workers | Always on, free tier, cron built in, no servers |
+| Database | Cloudflare D1 (SQLite) | Relational data with transactions (`batch`) next to the Worker |
+| Scheduler | Cron Trigger `0 * * * *` | Reminders go out hourly, long after the chat has ended |
+| Routing | Hono | Small and fast, with cookies and typed bindings |
+| Validation | zod 4 | The same schemas validate dashboard input and generate the MCP tool `inputSchema` |
+| UI | Server-rendered HTML with a little plain JS | No framework and no client build; pages work instantly and are easy to audit |
+| QR | qrcode-generator | QR codes rendered as SVG on the server, so they're crisp and print well |
+| Email | Gmail SMTP from the Worker (`cloudflare:sockets`) | Real Gmail delivery with no domain to buy and no OAuth warning for users |
+
+**MCP** is a stateless, hand-written JSON-RPC 2.0 handler using Streamable HTTP with JSON responses. It uses no MCP SDK.
+- `initialize` echoes the client's protocol version.
+- Notifications get `202`.
+- `GET` gets `405`.
+- An unknown token gets `401` with a JSON-RPC error.
+- `/.well-known/*` returns `404`, so Claude connects with **No sign-in**: the token in the URL is the credential.
+
+---
+
+## How it flows
+
+### 1. Claude drafts an invoice
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant Claude
+    participant Chaser as Chaser (Worker)
+    participant DB as D1
+    participant Dash as Dashboard (browser)
+
+    Owner->>Claude: "Invoice Acme ₹85,000, due in 15 days, firmer after a week"
+    Claude->>Chaser: tools/call create_invoice {client, items, due_in_days, reminders[]}
+    Chaser->>Chaser: validate with zod, money to paise, dates in IST
+    Chaser->>DB: insert invoice (draft), items, reminders, event "created by claude"
+    Chaser-->>Claude: INV-0004 DRAFT, review link, "you cannot send it"
+    Claude-->>Owner: "Draft ready, review and press Send"
+    loop every 8 s
+        Dash->>Chaser: GET /api/invoices
+    end
+    Chaser-->>Dash: new row, flagged NEW
+```
+
+### 2. Sending, chasing, getting paid
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant Chaser as Chaser (Worker)
+    participant DB as D1
+    participant Gmail as Gmail SMTP
+    actor Client
+    participant Cron as Hourly cron
+
+    Owner->>Chaser: Send invoice
+    Chaser->>DB: UPDATE status='sent' WHERE status='draft' (atomic claim)
+    Chaser->>Gmail: invoice email (From "Owner via Chaser", Reply-To owner)
+    Gmail->>Client: email with pay link
+    Client->>Chaser: GET /i/:publicId
+    Chaser->>DB: view_count + 1 (owner and bots not counted)
+    loop every hour
+        Cron->>DB: reminders due today on unpaid invoices
+        Cron->>DB: claim each reminder (pending to sent, atomic)
+        Cron->>Gmail: reminder email, placeholders filled in
+    end
+    Client->>Chaser: "I've paid" on the pay page
+    Chaser->>DB: client_claimed_paid_at, event "client says paid"
+    Owner->>Chaser: Confirm (or Claude calls mark_paid)
+    Chaser->>DB: status='paid', pending reminders cancelled
+```
+
+### 3. Invoice lifecycle
+
+The stored status is one of `draft`, `sent`, `paid` or `cancelled`. **Viewed** and **Overdue** are worked out when displayed, from views and the due date. When several apply, the order is Paid, then Cancelled, then Overdue, then Viewed, then Sent, then Draft.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft: create_invoice (Claude) or dashboard
+    Draft --> Draft: edit (Claude or owner)
+    Draft --> Sent: owner presses Send
+    Sent --> Sent: reminders on schedule, edits
+    state Sent {
+        [*] --> Waiting
+        Waiting --> Viewed: client opens pay page
+        Waiting --> Overdue: due date passes
+        Viewed --> Overdue: due date passes
+    }
+    Sent --> Paid: owner confirms or Claude calls mark_paid
+    Draft --> Cancelled
+    Sent --> Cancelled
+    Paid --> [*]
+    Cancelled --> [*]
+```
+
+### 4. Signing in
+
+```mermaid
+flowchart TD
+    L["/login"] --> G["Continue with Google"]
+    L --> E["Email me a login code"]
+    L --> K["Workspace key<br/>(folded away; used by reviewers)"]
+    G --> GO["Google sign-in<br/>scopes: openid email profile<br/>no 'unverified app' screen"]
+    GO --> CB["/auth/google/callback<br/>state cookie checked, id_token checked"]
+    E --> SEND["6-digit code emailed<br/>hash stored, 10 min, single use"]
+    SEND --> V["/login/verify<br/>5 tries max"]
+    CB --> W{"Workspace for this<br/>verified identity?"}
+    V --> W
+    K --> KW{"Key matches?"}
+    W -- yes --> APP["/app dashboard"]
+    W -- no --> NEW["Create workspace<br/>email_verified = 1"] --> APP
+    KW -- yes --> APP
+    KW -- no --> L
+```
+
+---
+
+## Data model
+
+```mermaid
+erDiagram
+    workspaces ||--o{ invoices : owns
+    invoices ||--|{ invoice_items : has
+    invoices ||--o{ reminders : schedules
+    invoices ||--o{ events : logs
+
+    workspaces {
+        int id PK
+        text name
+        text email
+        text token UK "MCP URL + login key"
+        text sender_name
+        text upi_id
+        int next_invoice_seq
+        text google_sub UK
+        int email_verified
+        text gmail_address "optional Connect Gmail"
+        text gmail_refresh_token "AES-GCM encrypted"
+    }
+    invoices {
+        int id PK
+        int workspace_id FK
+        text number "INV-0001, per workspace"
+        text public_id UK "pay page id"
+        text client_name
+        text client_email
+        text status "draft sent paid cancelled"
+        int total_paise
+        text issue_date "IST YYYY-MM-DD"
+        text due_date
+        int view_count
+        text client_claimed_paid_at
+    }
+    invoice_items {
+        int id PK
+        int invoice_id FK
+        text description
+        real quantity
+        int unit_price_paise
+    }
+    reminders {
+        int id PK
+        int invoice_id FK
+        int days_from_due "-2, +3, +10"
+        text tone "friendly polite firm final"
+        text subject
+        text body "with placeholders"
+        text send_on
+        text status "pending sent skipped cancelled failed"
+    }
+    events {
+        int id PK
+        int invoice_id FK
+        text type "created edited sent reminder_sent viewed paid"
+        text detail "JSON: by, msg, rendered email"
+    }
+    login_codes {
+        int id PK
+        text email
+        text code_hash "SHA-256 with salt"
+        int attempts
+        text expires_at
+    }
+```
+
+**Conventions:**
+- **Money:** whole **paise**, so there's no floating-point rounding; shown with `Intl` en-IN, for example ₹1,25,000.
+- **Dates:** calendar dates are **IST** `YYYY-MM-DD`; timestamps are ISO UTC.
+- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, and `0003_login_codes.sql` adds email codes and `email_verified`.
+
+---
+
+## Email delivery
+
+Every email goes through one function, `sendEmail()`, which picks the first available channel:
+
+```mermaid
+flowchart LR
+    S["sendEmail()"] --> D{"Demo workspace?"}
+    D -- yes --> SIM["Simulated<br/>full email kept in history"]
+    D -- no --> GC{"Workspace connected<br/>its own Gmail?"}
+    GC -- yes --> GAPI["Gmail API<br/>from user's own address"]
+    GC -- no --> SM{"SMTP_USER + SMTP_PASS?"}
+    SM -- yes --> SMTP["Gmail SMTP<br/>'Name via Chaser', Reply-To owner"]
+    SM -- no --> RS{"RESEND_API_KEY?"}
+    RS -- yes --> RES["Resend"]
+    RS -- no --> SIM
+```
+
+- **The live app uses Gmail SMTP with an App Password.** The Worker opens a TLS socket to `smtp.gmail.com:465` using `cloudflare:sockets` and speaks SMTP directly: EHLO, AUTH PLAIN, MAIL, RCPT, DATA, then QUIT.
+- **Messages:** proper MIME, `multipart/alternative` with plain text and HTML. Subjects and names are RFC 2047 encoded, so ₹ and Hindi display correctly. Line breaks are stripped from every header, so headers can't be injected.
+- **Reminder text:** written by Claude, with placeholders (`{{client_name}}`, `{{amount}}`, `{{due_date}}`, `{{invoice_number}}`, `{{pay_link}}`) filled in at send time. The HTML version is escaped, and the pay link is made clickable.
+- **Failures** are recorded in the invoice history. A failed invoice send turns the invoice back into a draft, and a failed reminder can be retried.
+
+---
+
+## Sign-up and login
+
+| Method | Who it's for | How it's verified |
+|---|---|---|
+| **Continue with Google** | Everyone | Google OpenID Connect. Identity scopes only, so there's no "unverified app" screen. The CSRF state cookie and the ID token's `iss`, `aud`, `exp` and `email_verified` are all checked |
+| **Email login code** | Anyone with an inbox | A 6-digit code, valid 10 minutes, single use, 5 tries. At most 5 codes per email per hour, and only a salted hash is stored. It also signs up new emails |
+| **Workspace key** | Reviewers and the demo | A 32-character random token. It's also the last part of the Claude connector URL |
+
+- **New accounts:** with Google configured, new accounts can only be created through Google or an email code, so every new account has a verified email.
+- **Code login safety:** an email code opens a workspace only if that workspace's email was verified. An old key-created workspace can't be taken over by someone who shares its email.
+- **Session:** after login, a cookie `ck` (HttpOnly, Secure, SameSite=Lax, 1 year) holds the workspace token.
+
+---
+
+## Security and correctness
+
+- **Nothing is sent twice.** Sends and reminders are claimed with a single `UPDATE … WHERE status = 'pending'` before any email goes out.
+- **No reminder flood.** Reminders whose dates passed before the invoice was sent are skipped. The cron sends only the latest due reminder per invoice.
+- **Escaping.** Everything Claude or a user writes is HTML-escaped. Data embedded in a page for its scripts has `<`, U+2028 and U+2029 escaped.
+- **SQL.** Every query is parameterised.
+- **CSRF.** State-changing `/api/*` calls must be JSON; the Google sign-in has its own state cookie.
+- **Headers.** A Content Security Policy is set (fonts only from Google Fonts), plus `X-Frame-Options: DENY`, `nosniff`, and `Cache-Control: no-store` on private pages.
+- **Secrets.** Gmail refresh tokens are AES-GCM encrypted at rest. The app password and OAuth secret are Cloudflare secrets, never in git.
+- **Privacy.** Search engines can see only `/`, `/privacy` and `/terms`. Dashboards, the API, the connector and pay pages are `noindex` and blocked in `robots.txt`. Pay-page views from the owner and from link-preview bots aren't counted.
+- **Demo safety.** The shared demo workspace can never deliver real email.
+
+---
+
+## Project structure
 
 ```
-You ──"Invoice Acme ₹85k…"──▶ Claude ──MCP (JSON-RPC over HTTPS)──▶ Chaser on Cloudflare Workers
-                                                                       ├─ D1 (SQLite): invoices, reminders, events
-                                                                       ├─ Dashboard: review, edit, Send
-                                                                       ├─ /i/:id pay page with UPI QR + view tracking
-                                                                       └─ Hourly cron → Resend email (or simulated)
+src/
+  index.ts            Routes, auth middleware, security headers, cron entry
+  env.ts              Bindings and config types, demo token, base URL
+  db.ts               D1 helpers, row types, random ids
+  mcp/
+    handler.ts        JSON-RPC 2.0 over Streamable HTTP, server instructions
+    tools.ts          The 5 tools: zod schemas to JSON Schema, text responses for Claude
+  services/
+    invoices.ts       Create, update, list, get, paid, cancel, status, view and claim tracking
+    reminders.ts      Send invoice, send reminder now, hourly runner (atomic claims)
+    email.ts          Picks the delivery channel (Gmail API, SMTP, Resend, simulated)
+    smtp.ts           Minimal SMTP client over cloudflare:sockets
+    google.ts         OAuth, ID token checks, AES-GCM token storage, Gmail API, MIME builder
+    loginCode.ts      Email login codes
+    templates.ts      Default reminders, placeholder rendering, email HTML
+    schemas.ts        zod schemas, email clean-up, friendly error messages
+    money.ts dates.ts Paise maths and INR formatting; IST dates
+  web/
+    layout.ts         Page shell, design tokens (light/dark), escaping, shared components
+    landing.ts        Landing, login, code-entry pages
+    dashboard.ts      Totals strip, connector, live invoice table (8 s polling)
+    editor.ts         Invoice editor page
+    editorScript.ts   Its browser script: live totals, reminder timeline, preview
+    publicPage.ts     Client invoice and UPI pay page, SVG QR
+    settings.ts       Business details, connector, email status
+    legal.ts          Privacy policy and terms
+migrations/           0001 core, 0002 Google, 0003 login codes
+seed/demo.sql         Reviewer demo workspace (relative dates, safe to re-run)
+test/
+  e2e.mjs             148 end-to-end checks
+  fakeD1.mjs          D1 on node:sqlite, Worker bundler, Node socket stand-in
+  local-server.mjs    Runs the real Worker at localhost:8787
+  fake-claude.mjs     Sends Claude's exact MCP calls to the local server
 ```
 
-- **Stack:** Cloudflare Workers + D1 + Cron Triggers, Hono, zod, qrcode-generator. Pages are rendered on the server with a little plain JavaScript. There is no frontend framework and no build step apart from wrangler.
-- **MCP:** a stateless, hand-written JSON-RPC handler (Streamable HTTP, JSON responses) at `POST /mcp/:token`. It does not use an MCP SDK.
-- **Money** is stored as whole paise. **Dates** are in IST. Every SQL query is parameterised. Everything Claude writes is HTML-escaped before display.
-- **Reminders** are claimed atomically before sending, so the same email can't go out twice. Reminders whose dates passed before the invoice was sent are skipped instead of all being sent at once.
+---
 
-## Run and deploy
+## Run it locally
+
+Wrangler's local runtime needs macOS 13.5 or later, so Chaser ships its own local server. It runs the **same Worker code** in Node 22 or later, against a SQLite file.
 
 ```bash
 npm install
-npm test                                   # 74 end-to-end checks in Node (no workerd needed)
+npm run local            # http://localhost:8787  (npm run local -- --reset wipes local data)
+```
+
+- **Log in:** open `/demo`, or use an email code. Locally, codes are also printed in the terminal.
+- **Act as Claude:** Claude can't reach `localhost`, so `fake-claude` sends its exact MCP calls from your terminal:
+  ```bash
+  MCP_URL=http://localhost:8787/mcp/<your-key> npm run fake-claude          # create
+  MCP_URL=... npm run fake-claude -- list | get INV-0001 | paid INV-0001
+  ```
+- **Run the hourly reminder job now:** `curl -X POST localhost:8787/__cron`
+
+**Optional local secrets** go in `.dev.vars`, which git ignores:
+
+```
+GOOGLE_CLIENT_ID=...apps.googleusercontent.com   # Continue with Google
+GOOGLE_CLIENT_SECRET=GOCSPX-...
+TOKEN_SECRET=<64 random hex chars>              # encrypts stored Gmail tokens
+SMTP_USER=you@gmail.com                         # real email via Gmail SMTP
+SMTP_PASS=<16-letter app password>
+```
+
+Links in emails sent from your laptop point to `localhost`, so they only open on that laptop.
+
+---
+
+## Tests
+
+```bash
+npm test        # 148 checks, about 5 seconds, no network
+```
+
+The suite bundles the real Worker with esbuild and runs it in Node against an in-memory D1. It stands in fake Google (OAuth, Gmail API, revoke) and a fake SMTP server, so every flow runs end to end without real credentials. It covers:
+
+- **MCP:** protocol handshake, all 5 tools, input errors Claude can act on
+- **Invoices:** totals in paise, due-date rescheduling, change log only for real changes
+- **Sending:** atomic send and reminder claims, the cron, skipping past reminders, view counting (owner and bots excluded), "I've paid" then mark paid
+- **Google:** state CSRF, ID token checks, encrypted tokens, revoked access, accounts that can't be linked twice
+- **Email codes:** hashing, expiry, single use, 5-try limit, hourly limit, verified-workspace rule
+- **SMTP:** multi-line replies, AUTH, "via Chaser" From, Reply-To, wrong password, refused recipient
+- **Safety:** XSS escaping on every page, inline scripts parse, `robots.txt` and `noindex`, CSRF on the JSON API
+
+---
+
+## Deploy your own
+
+```bash
+npm install
 npx wrangler login
-npx wrangler d1 create chaser-db           # paste the id into wrangler.toml
-npm run db:migrate                         # applies migrations/0001_init.sql with --remote
-npm run db:seed                            # (re)creates the reviewer demo workspace
-npx wrangler deploy                        # then set APP_URL in wrangler.toml and deploy again
-npx wrangler secret put RESEND_API_KEY     # optional: real email delivery (otherwise simulated)
-```
-
-`npm test` bundles the real Worker and runs it against an in-memory SQLite copy of D1. It covers the MCP protocol, every tool, the dashboard API, the pay page, view tracking, sending, the cron, auth, CSRF and XSS escaping. It also syntax-checks every inline browser script.
-
-## Sign in with Google and real Gmail sending (optional)
-
-With a Google OAuth client configured, new users sign up with **Continue with Google**, so every account has a verified email. Sign-in asks only for `openid email profile`, which isn't a sensitive scope, so there's no "unverified app" screen and no Google review is needed. Sending is a separate, optional step: **Settings → Connect Gmail** asks for `gmail.send` (incremental authorization), and invoices then go **from the user's own Gmail** to any client address. Existing workspaces can still log in with their key, and `/demo` stays open for reviewers. Without Google configured, sign-up uses workspace keys and email stays in test mode.
-
-- **Scopes:** sign-in uses `openid email profile` only. **Connect Gmail** adds `gmail.send`. Chaser can send, never read.
-- **Storage:** refresh tokens are encrypted with AES-GCM before they're stored in D1.
-- **Disconnect:** revokes the token at Google and deletes it.
-- **Demo workspace:** never sends real email.
-
-**Google Cloud setup (free, about 10 minutes):**
-1. At [console.cloud.google.com](https://console.cloud.google.com), create a project.
-2. Go to **APIs & Services → Library** and enable the **Gmail API**.
-3. Open **Google Auth Platform → Get started**. Enter the app name *Chaser* and your support email, choose Audience **External**, and finish.
-4. Under **Data access → Add or remove scopes**, add `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile` and `.../auth/gmail.send`.
-5. Under **Audience → Test users**, add every Google account that will sign in (yours, and the reviewer's).
-6. Under **Clients → Create client**, choose **Web application** and add these authorized redirect URIs:
-   - `http://localhost:8787/auth/google/callback`
-   - `https://chaser.prashanth-tiwari.workers.dev/auth/google/callback`
-7. Copy the Client ID and Client secret.
-
-**Run locally:** create `.dev.vars` (git ignores it) with these lines:
-```
-GOOGLE_CLIENT_ID=...apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=...
-TOKEN_SECRET=any-long-random-string
-```
-Then run `npm run local` and open http://localhost:8787/login.
-
-**Deploy:**
-```
-npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler d1 create chaser-db            # put the database_id in wrangler.toml
+npm run db:migrate                          # 0001 core schema
+npm run db:migrate:google                   # 0002 Google + Gmail columns
+npm run db:migrate:codes                    # 0003 email login codes
+npm run db:seed                             # reviewer demo workspace
+# set APP_URL (and the other [vars]) in wrangler.toml
+npx wrangler secret put SMTP_PASS           # Gmail app password (real email)
+npx wrangler secret put GOOGLE_CLIENT_ID    # optional: Continue with Google
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put TOKEN_SECRET
-npm run db:migrate:google
 npm run deploy
 ```
 
-> While the app's publishing status is **Testing**, Google expires refresh tokens after 7 days. When that happens, the next send fails with "Reconnect Gmail in Settings", and the invoice stays a draft. To avoid this, set the status to **In production** without applying for verification. Users then see a "Google hasn't verified this app" screen (click Advanced, then continue), the limit stays at 100 users, and tokens stop expiring.
+**Gmail App Password:**
+1. On the sending Google account, turn on **2-Step Verification**.
+2. Go to [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) and create a password named `Chaser`.
+3. Set that account's address as `SMTP_USER`, and the password as the `SMTP_PASS` secret.
 
-## Email login codes
+**Google sign-in** (free, about 10 minutes):
+1. In [Google Cloud](https://console.cloud.google.com), create a project.
+2. In **Google Auth Platform**, set up the consent screen (External).
+3. Add the scopes `openid`, `userinfo.email` and `userinfo.profile`. Add `gmail.send` only if you want the optional "Connect Gmail".
+4. Fill in **Branding**: home page, `/privacy`, `/terms`, and the authorized domain.
+5. Create a **Web application** client with this redirect URI: `https://<your-app>/auth/google/callback`. Add `http://localhost:8787/auth/google/callback` too for local runs.
+6. To prove you own the domain for brand verification, put the Search Console HTML-tag code in `GOOGLE_SITE_VERIFICATION`.
 
-The login page also offers **Email me a login code**: a 6-digit code, valid for 10 minutes and usable once. Each code allows 5 wrong tries, an email can request at most 5 codes an hour, and only a salted hash of each code is stored. It doubles as sign-up: a new email gets a new workspace once the code proves the person owns that address. It only opens a workspace whose email was verified (by Google or an earlier code), so an old key-created workspace can never be taken over by someone who shares its email.
+---
 
-Codes are sent from the Gmail set in `SYSTEM_SENDER_EMAIL`, which must be connected in some workspace via **Settings → Connect Gmail**. Locally, `npm run local` also prints every code in the terminal.
+## Configuration reference
 
-Deploy with `npm run db:migrate:codes`, then set `SYSTEM_SENDER_EMAIL` in `wrangler.toml` and run `npm run deploy`.
+| Name | Kind | Purpose |
+|---|---|---|
+| `APP_URL` | var | Public base URL used in links and the OAuth redirect |
+| `SMTP_USER` | var | Gmail address that sends all email |
+| `SMTP_PASS` | **secret** | That account's App Password |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | **secret** | Continue with Google (and the optional Connect Gmail) |
+| `TOKEN_SECRET` | **secret** | Key for encrypting stored Gmail refresh tokens |
+| `CONTACT_EMAIL` | var | Shown on `/privacy` and `/terms` for data requests |
+| `GOOGLE_SITE_VERIFICATION` | var | Search Console ownership tag on the home page |
+| `SYSTEM_SENDER_EMAIL` | var | Fallback sender for login codes through a connected Gmail (not needed with SMTP) |
+| `RESEND_API_KEY` | secret | Optional fallback email provider |
+| `EMAIL_FROM` | var | From address for Resend |
+| `SMTP_HOST` / `SMTP_PORT` | var | Override for `smtp.gmail.com:465` |
 
-## Sending with a Gmail App Password (recommended: no warnings, no domain)
+---
 
-Chaser can send every email, invoices, reminders and login codes alike, through one Gmail account using Gmail's SMTP server and an **App Password**. Nobody sees a Google permission screen, and there's nothing to verify or buy. Invoice emails arrive as **"Business Name via Chaser"**, and **Reply-To** is the business owner's email, so client replies go straight to them. Gmail allows about 500 emails a day.
+## Limits and known caveats
 
-1. On the sending Google account, turn on **2-Step Verification**. Then, at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), create a password named `Chaser`.
-2. Locally: add `SMTP_USER=you@gmail.com` and `SMTP_PASS=the16letters` to `.dev.vars`.
-3. Production: set `SMTP_USER` in `wrangler.toml` under `[vars]`, run `npx wrangler secret put SMTP_PASS`, then `npm run deploy`.
-
-With SMTP set up, **Connect Gmail** is hidden. Any workspace that already connected its Gmail keeps sending from that Gmail. Under the hood, the Worker opens a TLS socket to `smtp.gmail.com:465` with `cloudflare:sockets` and speaks plain SMTP (EHLO, AUTH PLAIN, MAIL, RCPT, DATA). The tests run that client against a fake SMTP server.
+- **Gmail sending limit:** about **500 emails a day** per Gmail account on a rolling 24 hours, shared with that account's normal mail. Google doesn't publish a live counter. For more volume, use a Google Workspace account (about 2,000 a day) or set `RESEND_API_KEY` with your own domain.
+- **"Unverified app" screen:** it appears only for the optional **Connect Gmail** (`gmail.send`), and only until Google verifies the app. Sign-in and SMTP sending never show it. Connect Gmail is hidden when SMTP is configured.
+- **Reminder timing:** reminders go out in the hourly run on their send date (IST), not at an exact minute.
+- **Data deletion:** there's no self-serve workspace deletion yet. It's handled on request through the contact on `/privacy`.

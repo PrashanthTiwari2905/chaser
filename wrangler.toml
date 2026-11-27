@@ -18,6 +18,10 @@ EMAIL_FROM = "Chaser <onboarding@resend.dev>"
 CONTACT_EMAIL = "tiwariprashanth.2905@gmail.com"
 # Google Search Console > URL prefix > HTML tag: only the content="..." value goes here.
 GOOGLE_SITE_VERIFICATION = "HxtprPWAAs_AM1RWHnDEJ9qVjxVEywSwi2KLdaeG5xU"
+# Gmail address that sends login codes. Sign in on the live site, connect this Gmail in Settings, then set it here.
+SYSTEM_SENDER_EMAIL = ""
+# Gmail account that sends all email over SMTP (its App Password is the SMTP_PASS secret).
+SMTP_USER = "tiwariprashanth.2905@gmail.com"
 
 [observability]
 enabled = true

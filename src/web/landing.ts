@@ -58,6 +58,7 @@ const STYLE = `<style>
 .start{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:56px;margin-top:40px;align-items:start}
 .price{font-family:var(--serif);font-size:48px;letter-spacing:-.02em;line-height:1}
 .price small{font-family:var(--sans);font-size:15px;color:var(--muted);letter-spacing:0}
+.nokey{margin-top:22px;padding-top:18px;border-top:1px solid var(--border)}.nokey summary{cursor:pointer;font-size:14px;color:var(--muted);text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}.nokey[open] summary{color:var(--text)}
 .aside-list{margin:18px 0 0;padding:0;list-style:none;border-top:1px solid var(--border)}
 .aside-list li{padding:10px 0;border-bottom:1px solid var(--border);color:var(--muted);font-size:14px;display:flex;gap:10px}
 .aside-list li::before{content:"✓";color:var(--ok);font-weight:600}
@@ -77,6 +78,15 @@ const TICKS = [
   { at: 84, d: "Whenever", cls: "paid", tone: "Paid", s: "Every reminder still pending is cancelled." },
 ];
 
+function keyForm(v: Record<string, string>): string {
+  return `<form method="post" action="/workspaces">
+      <div class="field"><label for="name">Business or your name</label><input id="name" name="name" required maxlength="120" placeholder="Riya Sharma Design" value="${escape(v.name)}"></div>
+      <div class="field"><label for="email">Email <span class="faint">(client replies come here)</span></label><input id="email" name="email" type="email" required maxlength="254" placeholder="you@studio.in" value="${escape(v.email)}"></div>
+      <div class="field"><label for="upi">UPI id <span class="faint">(optional, adds a QR to every invoice)</span></label><input id="upi" name="upi_id" maxlength="120" placeholder="name@okhdfc" value="${escape(v.upi_id)}" autocapitalize="off"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:24px;height:44px" type="submit">Create workspace</button>
+    </form>`;
+}
+
 export function landingPage(opts: { error?: string; values?: Record<string, string>; google?: boolean; siteVerification?: string } = {}): string {
   const v = opts.values ?? {};
   const qr = qrSvg("upi://pay?pa=chaser-demo@upi&pn=Riya%20Sharma%20Design&am=125000.00&cu=INR&tn=INV-0002", 64);
@@ -90,7 +100,7 @@ export function landingPage(opts: { error?: string; values?: Record<string, stri
     <p class="label">Works with your Claude · Built for India</p>
     <h1 style="margin-top:20px">Invoices that chase <em>themselves.</em></h1>
     <p class="lede">Tell Claude who owes you and what for. Chaser turns it into a proper invoice with a UPI pay page, then sends the follow-ups on schedule until the money lands. Nothing goes out until you press Send.</p>
-    <div class="row"><a class="btn btn-primary" href="#start">Start free</a><a class="btn" href="/demo">Look around the demo</a></div>
+    <div class="row">${opts.google ? `<div style="width:260px">${googleButton("/auth/google")}</div>` : `<a class="btn btn-primary" href="#start">Start free</a>`}<a class="btn" href="/demo" style="height:44px">Look around the demo</a></div>
     <p class="fine">Free for 3 open invoices. No card needed. No AI bill on top.</p>
   </div>
 
@@ -132,15 +142,13 @@ export function landingPage(opts: { error?: string; values?: Record<string, stri
 <section class="sec" id="start">
   <div class="sec-head"><h2>Start chasing</h2><p>You get a private workspace key. It logs you in here, and it is also the address you give Claude.</p></div>
   <div class="start">
-    <form class="card pad" method="post" action="/workspaces" style="padding:28px">
+    <div class="card pad" style="padding:28px">
       ${opts.error ? `<div class="banner banner-warn" role="alert" style="margin-bottom:18px">${escape(opts.error)}</div>` : ""}
-      ${opts.google ? `${googleButton("/auth/google")}<p class="small faint" style="margin-top:10px">Signs you in and lets Chaser send invoices from your own Gmail. Clients' replies land in your inbox.</p><div class="or">or set up with just a key</div>` : ""}
-      <div class="field"><label for="name">Business or your name</label><input id="name" name="name" required maxlength="120" placeholder="Riya Sharma Design" value="${escape(v.name)}"></div>
-      <div class="field"><label for="email">Email <span class="faint">(client replies come here)</span></label><input id="email" name="email" type="email" required maxlength="254" placeholder="you@studio.in" value="${escape(v.email)}"></div>
-      <div class="field"><label for="upi">UPI id <span class="faint">(optional, adds a QR to every invoice)</span></label><input id="upi" name="upi_id" maxlength="120" placeholder="name@okhdfc" value="${escape(v.upi_id)}" autocapitalize="off"></div>
-      <button class="btn btn-primary btn-block" style="margin-top:24px;height:44px" type="submit">Create workspace</button>
-      <p class="small faint" style="margin-top:14px">Already have a key? <a href="/login">Log in</a>.</p>
-    </form>
+      ${opts.google
+        ? `${googleButton("/auth/google", "Sign up with Google")}<p class="small faint" style="margin-top:12px">Google confirms your email, and there's no password to remember. Once you're in, you can connect Gmail so invoices go out from your own address.</p><p class="small" style="margin-top:14px"><a href="/login">Use your email instead</a></p>`
+        : keyForm(v)}
+      <p class="small faint" style="margin-top:16px">Already have an account? <a href="/login">Log in</a>.</p>
+    </div>
     <div>
       <p class="label">Pricing</p>
       <p class="price" style="margin-top:12px">₹499 <small>a month</small></p>
@@ -155,24 +163,63 @@ export function landingPage(opts: { error?: string; values?: Record<string, stri
   return page({ title: "Chaser · Invoices that chase themselves", body, bare: true, head: verify + STYLE, index: true });
 }
 
-export function loginPage(error?: string, google = false): string {
+export interface LoginOpts {
+  google: boolean;
+  codes: boolean; // email login codes can be delivered
+  email?: string;
+  keyOpen?: boolean; // show the workspace-key form expanded (after a key error)
+}
+
+const LOGIN_STYLE = `<style>.keyl{margin-top:26px}.keyl summary{cursor:pointer;font-size:13px;color:var(--muted);text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
+.code-in{font-family:var(--mono);font-size:28px;letter-spacing:.5em;text-align:center;height:60px;padding-left:.5em}</style>`;
+
+function authShell(title: string, inner: string): string {
   return page({
-    title: "Log in · Chaser",
+    title: `${title} · Chaser`,
     bare: true,
+    head: LOGIN_STYLE,
     body: `<main><div class="wrap" style="max-width:460px;padding-top:40px">
 ${wordmark("/")}
-<h1 style="margin-top:44px">Welcome back.</h1>
-<p class="muted" style="margin:8px 0 26px">${google ? "Sign in with Google, or paste your workspace key." : "Paste your workspace key."} Your full Claude connector URL works as a key too.</p>
-${error ? `<div class="banner banner-warn" role="alert" style="margin-bottom:16px">${escape(error)}</div>` : ""}
-${google ? `${googleButton("/auth/google")}<div class="or">or use your workspace key</div>` : ""}
-<form method="post" action="/login">
-  <label for="key">Workspace key</label><input id="key" name="key" required autocomplete="off" autocapitalize="off" spellcheck="false" class="mono" style="font-size:14px" placeholder="demo-chaser-reviewer-2026-key-0001">
-  <button class="btn btn-primary btn-block" style="margin-top:16px;height:44px" type="submit">Log in</button>
-</form>
+${inner}
 <hr class="rule" style="margin:32px 0 20px">
-<p class="small muted"><b style="color:var(--text);font-weight:500">Reviewing Chaser?</b> Use <span class="kbd">demo-chaser-reviewer-2026-key-0001</span>, or <a href="/demo">open the demo</a> directly.</p>
-<p class="small muted" style="margin-top:10px">New here? <a href="/#start">Create a workspace</a>.</p>
+<p class="small muted"><b style="color:var(--text);font-weight:500">Reviewing Chaser?</b> <a href="/demo">Open the demo workspace</a>. No sign-up needed, and it never sends real email.</p>
 <p class="small faint" style="margin-top:28px"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
 </div></main>`,
   });
+}
+
+export function loginPage(error: string | undefined, o: LoginOpts): string {
+  const keyForm = `<form method="post" action="/login" style="margin-top:12px">
+  <label for="key">Workspace key</label><input id="key" name="key" required autocomplete="off" autocapitalize="off" spellcheck="false" class="mono" style="font-size:14px" placeholder="Paste your key or connector URL">
+  <button class="btn btn-block" style="margin-top:12px" type="submit">Log in with key</button></form>`;
+  const codeForm = `<form method="post" action="/login/code">
+  <label for="em">Email</label><input id="em" name="email" type="email" required autocomplete="email" placeholder="you@gmail.com" value="${escape(o.email)}">
+  <button class="btn btn-primary btn-block" style="margin-top:12px;height:44px" type="submit">Email me a login code</button></form>`;
+  const primary = o.google || o.codes;
+  return authShell(
+    "Log in",
+    `<h1 style="margin-top:44px">Log in or sign up.</h1>
+<p class="muted" style="margin:8px 0 26px">${o.google && o.codes ? "Use Google, or get a one-time code by email. No passwords." : o.google ? "Use your Google account. No passwords." : o.codes ? "We'll email you a one-time code. No passwords." : "Paste your workspace key."}</p>
+${error ? `<div class="banner banner-warn" role="alert" style="margin-bottom:16px">${escape(error)}</div>` : ""}
+${o.google ? googleButton("/auth/google") : ""}
+${o.google && o.codes ? `<div class="or">or</div>` : ""}
+${o.codes ? codeForm : ""}
+${primary ? `<details class="keyl"${o.keyOpen ? " open" : ""}><summary>Log in with a workspace key</summary>${keyForm}</details>` : keyForm}`,
+  );
+}
+
+export function codePage(email: string, error?: string): string {
+  return authShell(
+    "Enter your code",
+    `<h1 style="margin-top:44px">Check your email.</h1>
+<p class="muted" style="margin:8px 0 26px">We sent a 6-digit code to <b style="color:var(--text);font-weight:500">${escape(email)}</b>. It expires in 10 minutes. Check Spam if you don't see it.</p>
+${error ? `<div class="banner banner-warn" role="alert" style="margin-bottom:16px">${escape(error)}</div>` : ""}
+<form method="post" action="/login/verify">
+  <input type="hidden" name="email" value="${escape(email)}">
+  <label for="code">Login code</label><input id="code" class="code-in" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" autofocus placeholder="······">
+  <button class="btn btn-primary btn-block" style="margin-top:14px;height:44px" type="submit">Log in</button>
+</form>
+<form method="post" action="/login/code" style="margin-top:14px"><input type="hidden" name="email" value="${escape(email)}">
+<p class="small muted">Didn't get it? <button class="link-btn" type="submit">Send a new code</button> or <a href="/login">use a different email</a>.</p></form>`,
+  );
 }

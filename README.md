@@ -9,13 +9,13 @@
 ## For reviewers: try it in 2 minutes
 
 **1. Log in to the demo workspace**
-Open `/login` and paste:
+Open `/demo`, or open `/login`, click **Log in with a workspace key** and paste:
 
 ```
 demo-chaser-reviewer-2026-key-0001
 ```
 
-You can also open `/demo` to log straight in. The demo has 3 invoices already: one paid, one overdue with reminders sent, and one where the client pressed "I've paid". Email in the demo workspace is always **simulated**: every email is fully rendered into the invoice timeline but never delivered, so you can try Send safely.
+The demo has 3 invoices already: one paid, one overdue with reminders sent, and one where the client pressed "I've paid". Email in the demo workspace is always **simulated**: every email is fully rendered into the invoice timeline but never delivered, so you can try Send safely.
 
 **2. Connect Claude**
 In Claude, open **Settings → Connectors → Add custom connector**. Menu names change sometimes, so check Claude's help page on custom connectors if you can't find it. Name it **Chaser** and paste:
@@ -38,11 +38,11 @@ Open the dashboard. The draft appears within 8 seconds without a refresh and is 
 
 Then ask Claude *"Has Acme paid?"* and it reads the live status back.
 
-**5. Optional: send a real email from your own Gmail**
-The demo never delivers email. To see real delivery, open `/login` and click **Continue with Google**. You get your own empty workspace, and invoices are sent **from your Gmail**. There's nothing to set up on your side.
-- Google will say *"Google hasn't verified this app"*, because this is an assignment, not a published product. Click **Advanced**, then **Go to Chaser**.
-- Keep the **Send email on your behalf** box ticked. Chaser asks for permission to send only; it can never read your mail. You can disconnect any time in **Settings**, which revokes the access at Google.
-- Your new workspace has its own connector URL in **Settings**. Add it to Claude the same way as in step 2, ask for an invoice with a second email address of yours as the client, then press **Send**. The email arrives in that inbox, and it also appears in your Gmail **Sent** folder.
+**5. Optional: sign up with Google and send a real email from your own Gmail**
+The demo never delivers email. To see real delivery, follow these steps. There's nothing to set up on your side.
+1. Open `/` and click **Continue with Google**. This is a normal Google sign-in that only asks for your name and email. You get your own empty workspace.
+2. Go to **Settings → Email → Connect Gmail**. Google will say *"Google hasn't verified this app"*, because this is an assignment, not a reviewed product. Click **Advanced → Go to Chaser**, and keep **Send email on your behalf** ticked. Chaser can only send; it can never read your mail. **Disconnect Gmail** in Settings revokes the access.
+3. Your workspace has its own connector URL in **Settings**. Add it to Claude as in step 2 above, then ask for an invoice with a second email address of yours as the client, and press **Send**. The email arrives from your Gmail, and it also appears in your **Sent** folder.
 
 ## What Claude can and can't do
 
@@ -88,9 +88,9 @@ npx wrangler secret put RESEND_API_KEY     # optional: real email delivery (othe
 
 ## Sign in with Google and real Gmail sending (optional)
 
-With a Google OAuth client configured, users can **Continue with Google** to sign up or log in. Chaser then sends invoices and reminders **from their own Gmail** to any client address, and replies land in their inbox. Without it, everything still works with workspace keys, and email stays in test mode.
+With a Google OAuth client configured, new users sign up with **Continue with Google**, so every account has a verified email. Sign-in asks only for `openid email profile`, which isn't a sensitive scope, so there's no "unverified app" screen and no Google review is needed. Sending is a separate, optional step: **Settings → Connect Gmail** asks for `gmail.send` (incremental authorization), and invoices then go **from the user's own Gmail** to any client address. Existing workspaces can still log in with their key, and `/demo` stays open for reviewers. Without Google configured, sign-up uses workspace keys and email stays in test mode.
 
-- **Scopes:** `openid email profile` plus `gmail.send` only. Chaser can send, never read.
+- **Scopes:** sign-in uses `openid email profile` only. **Connect Gmail** adds `gmail.send`. Chaser can send, never read.
 - **Storage:** refresh tokens are encrypted with AES-GCM before they're stored in D1.
 - **Disconnect:** revokes the token at Google and deletes it.
 - **Demo workspace:** never sends real email.
@@ -124,3 +124,21 @@ npm run deploy
 ```
 
 > While the app's publishing status is **Testing**, Google expires refresh tokens after 7 days. When that happens, the next send fails with "Reconnect Gmail in Settings", and the invoice stays a draft. To avoid this, set the status to **In production** without applying for verification. Users then see a "Google hasn't verified this app" screen (click Advanced, then continue), the limit stays at 100 users, and tokens stop expiring.
+
+## Email login codes
+
+The login page also offers **Email me a login code**: a 6-digit code, valid for 10 minutes and usable once. Each code allows 5 wrong tries, an email can request at most 5 codes an hour, and only a salted hash of each code is stored. It doubles as sign-up: a new email gets a new workspace once the code proves the person owns that address. It only opens a workspace whose email was verified (by Google or an earlier code), so an old key-created workspace can never be taken over by someone who shares its email.
+
+Codes are sent from the Gmail set in `SYSTEM_SENDER_EMAIL`, which must be connected in some workspace via **Settings → Connect Gmail**. Locally, `npm run local` also prints every code in the terminal.
+
+Deploy with `npm run db:migrate:codes`, then set `SYSTEM_SENDER_EMAIL` in `wrangler.toml` and run `npm run deploy`.
+
+## Sending with a Gmail App Password (recommended: no warnings, no domain)
+
+Chaser can send every email, invoices, reminders and login codes alike, through one Gmail account using Gmail's SMTP server and an **App Password**. Nobody sees a Google permission screen, and there's nothing to verify or buy. Invoice emails arrive as **"Business Name via Chaser"**, and **Reply-To** is the business owner's email, so client replies go straight to them. Gmail allows about 500 emails a day.
+
+1. On the sending Google account, turn on **2-Step Verification**. Then, at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), create a password named `Chaser`.
+2. Locally: add `SMTP_USER=you@gmail.com` and `SMTP_PASS=the16letters` to `.dev.vars`.
+3. Production: set `SMTP_USER` in `wrangler.toml` under `[vars]`, run `npx wrangler secret put SMTP_PASS`, then `npm run deploy`.
+
+With SMTP set up, **Connect Gmail** is hidden. Any workspace that already connected its Gmail keeps sending from that Gmail. Under the hood, the Worker opens a TLS socket to `smtp.gmail.com:465` with `cloudflare:sockets` and speaks plain SMTP (EHLO, AUTH PLAIN, MAIL, RCPT, DATA). The tests run that client against a fake SMTP server.

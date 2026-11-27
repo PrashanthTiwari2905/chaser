@@ -112,6 +112,37 @@ export type ListInvoicesInput = z.infer<typeof ListInvoicesSchema>;
 export type ReminderInput = z.infer<typeof ReminderSchema>;
 
 /** Flatten zod issues into one line Claude (or a person) can act on. */
+/** Remove characters people can't see but copy-paste brings along: spaces, non-breaking and zero-width characters. */
+export const cleanEmail = (v: unknown) => (typeof v === "string" ? v.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff]/g, "") : v);
+
+/** Clean every email-ish field of an input object before validation. */
+export function cleanEmails<T>(input: T): T {
+  if (!input || typeof input !== "object") return input;
+  const o = { ...(input as Record<string, unknown>) };
+  for (const k of ["client_email", "email"]) if (k in o) o[k] = cleanEmail(o[k]);
+  return o as T;
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  client_email: "Client email", client_name: "Client name", email: "Email", title: "Title", notes: "Notes",
+  issue_date: "Issue date", due_date: "Due date", items: "Line item", reminders: "Reminder", upi_id: "UPI id",
+  name: "Name", sender_name: "Name clients see", description: "description", quantity: "quantity", unit_price: "price",
+  days_from_due: "days from due", subject: "subject", body: "email text",
+};
+
+/** Messages for people (dashboard/settings): "Client email doesn't look like an email address". */
+export function formatForPeople(err: z.ZodError): string {
+  return err.issues
+    .slice(0, 3)
+    .map((i) => {
+      const parts = i.path.map((p) => (typeof p === "number" ? String(p + 1) : FIELD_LABELS[String(p)] ?? String(p)));
+      const label = parts.join(" ");
+      const msg = /email/i.test(i.message) ? "doesn't look like an email address. Check for typos" : i.message.replace(/^Invalid input: /, "").toLowerCase();
+      return label ? `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${msg}` : msg;
+    })
+    .join(". ");
+}
+
 export function formatZodError(err: z.ZodError): string {
   return err.issues
     .slice(0, 6)

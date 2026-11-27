@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "wrangler d1 execute chaser-db --remote --file=migrations/0001_init.sql",
     "db:migrate:google": "wrangler d1 execute chaser-db --remote --file=migrations/0002_google.sql",
+    "db:migrate:codes": "wrangler d1 execute chaser-db --remote --file=migrations/0003_login_codes.sql",
     "db:seed": "wrangler d1 execute chaser-db --remote --file=seed/demo.sql",
     "test": "node --no-warnings test/e2e.mjs",
     "local": "node --no-warnings test/local-server.mjs",

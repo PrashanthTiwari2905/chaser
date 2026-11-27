@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Env, Workspace } from "../env";
 import { TOOLS, toolList, type ToolCtx } from "./tools";
 import { UserError } from "../services/invoices";
-import { formatZodError } from "../services/schemas";
+import { formatZodError, cleanEmails } from "../services/schemas";
 
 export const MAX_BODY_BYTES = 100 * 1024;
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05", "2025-11-25"];
@@ -99,7 +99,7 @@ async function callTool(ctx: ToolCtx, params: Record<string, any> | undefined) {
   const name = params?.name;
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return toolError(`Unknown tool "${String(name).slice(0, 60)}". Available: ${TOOLS.map((t) => t.name).join(", ")}.`);
-  const parsed = tool.schema.safeParse(params?.arguments ?? {});
+  const parsed = tool.schema.safeParse(cleanEmails(params?.arguments ?? {}));
   if (!parsed.success) return toolError(`Invalid input for ${tool.name}: ${formatZodError(parsed.error as z.ZodError)}. Fix these fields and call again.`);
   try {
     const text = await tool.run(ctx, parsed.data);

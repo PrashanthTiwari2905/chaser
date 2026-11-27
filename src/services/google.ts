@@ -5,7 +5,10 @@ import { run } from "../db";
 import type { EmailMessage, EmailResult } from "./email";
 
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
-const SCOPES = ["openid", "email", "profile", GMAIL_SEND_SCOPE];
+// Sign-in asks only for identity (no "unverified app" screen, no Google review needed).
+// Gmail sending is asked for separately, only when the user clicks "Connect Gmail" (incremental authorization).
+const LOGIN_SCOPES = ["openid", "email", "profile"];
+const CONNECT_SCOPES = [...LOGIN_SCOPES, GMAIL_SEND_SCOPE];
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
@@ -15,17 +18,22 @@ export const googleConfigured = (env: Env) => !!(env.GOOGLE_CLIENT_ID && env.GOO
 export const gmailConnected = (env: Env, ws: Workspace) => googleConfigured(env) && !!ws.gmail_refresh_token && !!ws.gmail_address;
 export const redirectUri = (base: string) => `${base}/auth/google/callback`;
 
-export function authUrl(env: Env, base: string, state: string, loginHint?: string): string {
+export function authUrl(env: Env, base: string, state: string, mode: "login" | "connect", loginHint?: string): string {
   const q = new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID!,
     redirect_uri: redirectUri(base),
     response_type: "code",
-    scope: SCOPES.join(" "),
-    access_type: "offline", // we need a refresh token so reminders can go out hours or days later
-    prompt: "consent", // always return a refresh token, even for returning users
-    include_granted_scopes: "true",
     state,
   });
+  if (mode === "connect") {
+    q.set("scope", CONNECT_SCOPES.join(" "));
+    q.set("access_type", "offline"); // a refresh token, so reminders can go out days later
+    q.set("prompt", "consent"); // always return a refresh token, even on reconnect
+    q.set("include_granted_scopes", "true");
+  } else {
+    q.set("scope", LOGIN_SCOPES.join(" "));
+    q.set("prompt", "select_account");
+  }
   if (loginHint) q.set("login_hint", loginHint);
   return `${AUTH_URL}?${q}`;
 }
@@ -168,14 +176,21 @@ const encWord = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64E
 const quoteName = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/["\\]/g, "")}"` : encWord(s));
 const wrap76 = (s: string) => s.replace(/.{1,76}/g, "$&\r\n");
 
-export function buildMime(ws: Workspace, msg: EmailMessage): string {
+export interface MimeAddressing {
+  fromName: string;
+  fromAddr: string;
+  replyTo?: string | null;
+}
+
+/** RFC 5322 message with plain + HTML alternatives, base64 bodies, RFC 2047 headers. CR/LF stripped from every header. */
+export function buildMimeMessage(a: MimeAddressing, msg: EmailMessage): string {
   const boundary = `chaser_${crypto.randomUUID().replace(/-/g, "")}`;
-  const from = ws.gmail_address!;
   const headers = [
-    `From: ${quoteName(clean(ws.sender_name).slice(0, 80))} <${clean(from)}>`,
+    `From: ${quoteName(clean(a.fromName).slice(0, 80))} <${clean(a.fromAddr)}>`,
     `To: ${clean(msg.to)}`,
-    ws.email && ws.email.toLowerCase() !== from.toLowerCase() ? `Reply-To: ${clean(ws.email)}` : "",
+    a.replyTo && a.replyTo.toLowerCase() !== a.fromAddr.toLowerCase() ? `Reply-To: ${clean(a.replyTo)}` : "",
     `Subject: ${encWord(clean(msg.subject))}`,
+    `Date: ${new Date().toUTCString().replace("GMT", "+0000")}`,
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ].filter(Boolean);
@@ -183,6 +198,10 @@ export function buildMime(ws: Workspace, msg: EmailMessage): string {
     `--${boundary}\r\nContent-Type: ${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap76(b64Encode(new TextEncoder().encode(body)))}`;
   return `${headers.join("\r\n")}\r\n\r\n${part("text/plain", msg.text)}${part("text/html", msg.html)}--${boundary}--\r\n`;
 }
+
+/** The user's own Gmail (Connect Gmail): from them, replies to their workspace email if different. */
+export const buildMime = (ws: Workspace, msg: EmailMessage) =>
+  buildMimeMessage({ fromName: ws.sender_name, fromAddr: ws.gmail_address!, replyTo: ws.email }, msg);
 
 /* ---------- base64 ---------- */
 

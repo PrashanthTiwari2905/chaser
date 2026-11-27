@@ -1,7 +1,9 @@
-// Email delivery. Order: the workspace's own Gmail (if connected), then Resend (if RESEND_API_KEY is set),
+// Email delivery. Order: the workspace's own Gmail (if connected), then Chaser's Gmail over SMTP (App Password),
+// then Resend (if RESEND_API_KEY is set),
 // otherwise simulated mode: the email is fully rendered and kept in the timeline, but not delivered.
 import { DEMO_TOKEN, type Env, type Workspace } from "../env";
 import { gmailConnected, sendViaGmail } from "./google";
+import { smtpConfigured, sendViaSmtp } from "./smtp";
 
 export interface EmailMessage {
   to: string;
@@ -15,13 +17,13 @@ export interface EmailResult {
   simulated: boolean;
   error?: string;
   id?: string;
-  via?: "gmail" | "resend";
+  via?: "gmail" | "smtp" | "resend";
 }
 
 export function isSimulated(env: Env, ws: Workspace): boolean {
   // The shared reviewer workspace never sends real email, so it cannot be used to spam anyone.
   if (ws.token === DEMO_TOKEN) return true;
-  return !gmailConnected(env, ws) && !env.RESEND_API_KEY;
+  return !gmailConnected(env, ws) && !smtpConfigured(env) && !env.RESEND_API_KEY;
 }
 
 /** "Riya Sharma via Chaser <onboarding@resend.dev>" */
@@ -35,6 +37,10 @@ function fromHeader(env: Env, ws: Workspace): string {
 export async function sendEmail(env: Env, ws: Workspace, msg: EmailMessage): Promise<EmailResult> {
   if (isSimulated(env, ws)) return { ok: true, simulated: true };
   if (gmailConnected(env, ws)) return sendViaGmail(env, ws, msg);
+  if (smtpConfigured(env)) {
+    const name = ws.sender_name.replace(/["<>\r\n\\]/g, "").slice(0, 60);
+    return sendViaSmtp(env, msg, { fromName: `${name} via Chaser`, replyTo: ws.email });
+  }
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",

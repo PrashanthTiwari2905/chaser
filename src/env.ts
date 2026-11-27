@@ -12,6 +12,15 @@ export interface Env {
   CONTACT_EMAIL?: string;
   /** Google Search Console "HTML tag" code, to prove you own the site for Google brand verification. */
   GOOGLE_SITE_VERIFICATION?: string;
+  /** Gmail address (connected in some workspace) that sends system mail such as login codes. */
+  SYSTEM_SENDER_EMAIL?: string;
+  /** Local development only: print login codes to the terminal. Never set in production. */
+  DEV_LOG_CODES?: string;
+  /** Gmail SMTP with an App Password: the default sender for login codes and invoices. SMTP_PASS is a secret. */
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: string;
 }
 
 export interface Workspace {
@@ -27,6 +36,7 @@ export interface Workspace {
   gmail_address?: string | null;
   gmail_refresh_token?: string | null;
   gmail_connected_at?: string | null;
+  email_verified?: number;
 }
 
 /** Fixed key for the reviewer demo workspace (seed/demo.sql). Emails here are always simulated. */

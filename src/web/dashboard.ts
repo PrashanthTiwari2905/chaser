@@ -50,12 +50,13 @@ export function statsForClient(s: Record<string, number>) {
   };
 }
 
-export function dashboardPage(ws: Workspace, mcpUrl: string, rows: InvoiceSummary[], stats: Record<string, number>): string {
+export function dashboardPage(ws: Workspace, mcpUrl: string, rows: InvoiceSummary[], stats: Record<string, number>, emailHint = false): string {
   const empty = rows.length === 0;
   const body = `
 <div class="dash-head"><div><h1>Invoices</h1><p class="muted" style="margin-top:6px">Ask Claude for one. It lands here as a draft, and nothing is sent until you say so.</p></div>
 <span class="live small faint" title="This page checks for new invoices every 8 seconds"><span class="live-dot"></span><span id="checked">Live</span></span></div>
 
+${emailHint ? `<div class="banner banner-warn" style="margin-bottom:24px"><div style="flex:1"><b style="font-weight:500">Emails are in test mode.</b> <span class="muted">Connect your Gmail so invoices and reminders actually reach your clients.</span></div><a class="btn btn-sm" href="/app/settings#email">Connect Gmail</a></div>` : ""}
 <section class="ledger-strip" id="stats" aria-label="Summary"></section>
 
 <details class="connect" id="connect" ${empty ? "open" : ""}>

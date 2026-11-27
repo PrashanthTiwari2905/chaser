@@ -7,7 +7,7 @@ import http from "node:http";
 import { mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createD1, loadWorker, applySql, applyMigrations, readDevVars, existsSync } from "./fakeD1.mjs";
+import { createD1, loadWorker, applySql, applyMigrations, readDevVars, existsSync, installNodeSockets } from "./fakeD1.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = Number(process.env.PORT || 8787);
@@ -19,10 +19,11 @@ const fresh = !existsSync(dbFile);
 const { DB, sqlite } = createD1(dbFile);
 applyMigrations(sqlite, root);
 if (fresh) applySql(sqlite, root, "seed/demo.sql");
+await installNodeSockets(); // lets Gmail SMTP work locally
 const worker = await loadWorker(root);
 const BASE = `http://localhost:${PORT}`;
 const devVars = readDevVars(root); // optional GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / TOKEN_SECRET for real Gmail locally
-const env = { DB, APP_URL: BASE, EMAIL_FROM: "Chaser <onboarding@resend.dev>", ...devVars, RESEND_API_KEY: undefined };
+const env = { DB, APP_URL: BASE, EMAIL_FROM: "Chaser <onboarding@resend.dev>", ...devVars, RESEND_API_KEY: undefined, DEV_LOG_CODES: "1" }; // login codes also print here
 
 async function runCron() {
   const pending = [];
@@ -68,6 +69,8 @@ http
     console.log(`  Demo login:   ${BASE}/demo   (or paste demo-chaser-reviewer-2026-key-0001 at /login)`);
     console.log(`  Fake Claude:  npm run fake-claude          (in a second terminal)`);
     console.log(`  Run cron:     curl -X POST ${BASE}/__cron`);
+    console.log(`  Email login:  codes are printed in this terminal as "[dev] Login code for ..."`);
+    if (env.SMTP_USER && env.SMTP_PASS) console.log(`  Email: LIVE via Gmail SMTP as ${env.SMTP_USER}. Real emails are sent.`);
     console.log(env.GOOGLE_CLIENT_ID
       ? `  Google sign-in: ON (from .dev.vars). Connected Gmail accounts send REAL email.\n`
       : `  Email is simulated: every email appears in the invoice history. Add Google keys to .dev.vars for real Gmail.\n`);

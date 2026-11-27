@@ -6,12 +6,13 @@ export interface SettingsOpts {
   google: boolean; // Google OAuth configured on this server
   gmail: string | null; // connected Gmail address
   demo: boolean;
+  smtp?: string | null; // Chaser sends through this Gmail (App Password); Connect Gmail is then hidden
   notice: string | null; // ?gmail=… after the OAuth round trip
 }
 
 const NOTICES: Record<string, [string, string]> = {
   connected: ["ok", "Gmail connected. Invoices and reminders now go out from your Gmail."],
-  nosend: ["warn", "Signed in, but Gmail sending wasn't allowed. Connect Gmail again and keep the “Send email on your behalf” box ticked."],
+  nosend: ["warn", "Gmail wasn't connected because the “Send email on your behalf” box was unticked. Try again and keep it ticked."],
   denied: ["warn", "Gmail wasn't connected because the Google screen was cancelled."],
   taken: ["warn", "That Google account is already linked to a different Chaser workspace."],
   mismatch: ["warn", "This workspace is linked to a different Google account. Connect with that account instead."],
@@ -20,21 +21,24 @@ const NOTICES: Record<string, [string, string]> = {
   disconnected: ["ok", "Gmail disconnected. Chaser no longer has access to it."],
 };
 
-function emailSection(o: SettingsOpts, simulated: boolean): string {
+function emailSection(ws: Workspace, o: SettingsOpts, simulated: boolean): string {
   if (o.demo)
     return `<p class="muted small">Test mode. The demo workspace never delivers email, so nobody gets spammed from it. Emails are written out in full and kept in each invoice's history.</p>`;
   if (o.gmail)
     return `<p class="small" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="chip chip-paid">Connected</span> Sending from <b style="font-weight:500">${escape(o.gmail)}</b></p>
   <p class="muted small" style="margin-top:10px">Invoices and reminders go out from your Gmail and show up in its Sent folder. When a client replies, it lands in your inbox. Chaser can only send; it can't read your mail.</p>
   <p style="margin-top:16px" class="row"><a class="btn btn-sm" href="/auth/google?mode=connect">Reconnect</a><button class="btn btn-sm btn-ghost btn-danger" id="gm-off" data-arm="Click again to disconnect">Disconnect Gmail</button></p>`;
+  if (o.smtp)
+    return `<p class="small" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="chip chip-paid">Live</span> Emails are delivered to your clients</p>
+  <p class="muted small" style="margin-top:10px">Invoices and reminders go out as <b style="font-weight:500;color:var(--text)">“${escape(ws.sender_name)} via Chaser”</b>. When a client replies, it comes straight to <b style="font-weight:500;color:var(--text)">${escape(ws.email)}</b>. Change that address under Your business above.</p>`;
   if (o.google)
     return `<p class="muted small">${simulated ? "Test mode right now. Emails are written out in full and kept in each invoice's history, but not delivered." : "Emails are delivered by Chaser's mail service."}</p>
-  <p class="muted small" style="margin-top:10px">Connect Gmail so invoices and reminders go to your clients from your own address. Chaser asks for permission to send only. It can't read your mail.</p>
+  <p class="muted small" style="margin-top:10px">Connect Gmail so invoices and reminders go to your clients from your own address. Chaser asks for permission to send only. It can't read your mail. Google will warn that the app isn't verified yet: click <b style="font-weight:500">Advanced</b>, then <b style="font-weight:500">Go to Chaser</b>.</p>
   <div style="margin-top:16px;max-width:320px">${googleButton("/auth/google?mode=connect", "Connect Gmail")}</div>`;
   return `<p class="muted small">${simulated ? "Test mode. Emails are written out in full and kept in each invoice's history, but not delivered." : "Live: invoices and reminders are delivered to your clients, and replies go to your email."}</p>`;
 }
 
-export function settingsPage(ws: Workspace, mcpUrl: string, simulated: boolean, o: SettingsOpts = { google: false, gmail: null, demo: false, notice: null }): string {
+export function settingsPage(ws: Workspace, mcpUrl: string, simulated: boolean, o: SettingsOpts = { google: false, gmail: null, demo: false, smtp: null, notice: null }): string {
   const n = o.notice ? NOTICES[o.notice] : undefined;
   const body = `<div class="narrow">
 <h1>Settings</h1><p class="muted" style="margin:8px 0 30px">What your clients see on invoices, pay pages and emails.</p>
@@ -55,8 +59,8 @@ ${n ? `<div class="banner banner-${n[0]}" role="status" style="margin-bottom:24p
   <p class="small muted" style="margin-top:12px">The last part of this address is your login key. Use it at <a href="/login">/login</a> on another device.</p>
 </div></section>
 
-<section class="set" id="email"><div><h2>Email</h2><p class="d">${o.gmail ? "Your Gmail" : simulated ? "Test mode" : "Live"}</p></div><div>
-  ${emailSection(o, simulated)}
+<section class="set" id="email"><div><h2>Email</h2><p class="d">${o.gmail ? "Your Gmail" : o.demo || simulated ? "Test mode" : "Live"}</p></div><div>
+  ${emailSection(ws, o, simulated)}
 </div></section>
 </div>`;
   const script = `document.getElementById('sf').addEventListener('submit',function(e){e.preventDefault();var f=e.target,m=document.getElementById('s-msg');var data={};

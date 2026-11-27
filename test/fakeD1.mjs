@@ -37,7 +37,7 @@ export function createD1(file = ":memory:") {
 export async function loadWorker(root) {
   const out = path.join(root, "test/.build/worker.mjs");
   execFileSync(path.join(root, "node_modules/.bin/esbuild"), [
-    "src/index.ts", "--bundle", "--format=esm", "--platform=browser", "--log-level=warning", `--outfile=${out}`,
+    "src/index.ts", "--bundle", "--format=esm", "--platform=browser", "--log-level=warning", "--external:cloudflare:sockets", `--outfile=${out}`,
   ], { cwd: root, stdio: "inherit" });
   return (await import(out + "?t=" + Date.now())).default;
 }
@@ -66,6 +66,19 @@ export function readDevVars(root) {
     if (m) out[m[1]] = m[2];
   }
   return out;
+}
+
+/** Stand-in for cloudflare:sockets in Node (local dev): real TCP/TLS sockets as web streams. */
+export async function installNodeSockets() {
+  const tls = await import("node:tls");
+  const net = await import("node:net");
+  const { Duplex } = await import("node:stream");
+  globalThis.__CHASER_CONNECT__ = ({ hostname, port }, { secureTransport }) => {
+    const sock = secureTransport === "on" ? tls.connect({ host: hostname, port, servername: hostname }) : net.connect({ host: hostname, port });
+    sock.on("error", (e) => console.error("  smtp socket:", e.message));
+    const { readable, writable } = Duplex.toWeb(sock);
+    return { readable, writable, close: () => sock.destroy() };
+  };
 }
 
 export { existsSync };

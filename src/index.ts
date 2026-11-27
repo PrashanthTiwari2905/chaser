@@ -4,14 +4,16 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { appUrl, DEMO_TOKEN, type Env, type Workspace } from "./env";
 import { workspaceByToken, randomId, run, one } from "./db";
 import { nowISO } from "./services/dates";
-import { UpdateInvoiceSchema, SettingsSchema, NewWorkspaceSchema, formatZodError } from "./services/schemas";
+import { UpdateInvoiceSchema, SettingsSchema, NewWorkspaceSchema, formatZodError, formatForPeople, cleanEmails } from "./services/schemas";
 import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
 import { sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
 import { isSimulated } from "./services/email";
 import { googleConfigured, gmailConnected, authUrl, exchangeCode, encryptToken, disconnectGmail } from "./services/google";
 import { handleMcp, rpcResponse, CORS_HEADERS } from "./mcp/handler";
 import { errorPage } from "./web/layout";
-import { landingPage, loginPage } from "./web/landing";
+import { landingPage, loginPage, codePage } from "./web/landing";
+import { codesAvailable, requestLoginCode, verifyLoginCode } from "./services/loginCode";
+import { smtpConfigured } from "./services/smtp";
 import { dashboardPage, rowsForClient, statsForClient } from "./web/dashboard";
 import { editorPage } from "./web/editor";
 import { publicPage, notAvailablePage } from "./web/publicPage";
@@ -67,9 +69,11 @@ app.all("/mcp/:token", async (c) => {
 app.get("/", (c) => c.html(landingPage({ google: googleConfigured(c.env), siteVerification: c.env.GOOGLE_SITE_VERIFICATION })));
 
 app.post("/workspaces", async (c) => {
+  // With Google configured, new accounts must sign up with a verified Google identity.
+  if (googleConfigured(c.env)) return c.redirect("/auth/google", 303);
   const form = await c.req.parseBody();
   const values = { name: String(form.name ?? "").trim(), email: String(form.email ?? "").trim(), upi_id: String(form.upi_id ?? "").trim() };
-  const parsed = NewWorkspaceSchema.safeParse(values);
+  const parsed = NewWorkspaceSchema.safeParse(cleanEmails(values));
   if (!parsed.success) return c.html(landingPage({ error: formatZodError(parsed.error), values, google: googleConfigured(c.env) }), 400);
   const token = randomId(32);
   await run(
@@ -81,14 +85,15 @@ app.post("/workspaces", async (c) => {
   return c.redirect("/app?welcome=1", 303);
 });
 
-app.get("/login", (c) => c.html(loginPage(undefined, googleConfigured(c.env))));
+const loginOpts = (c: C, extra: { email?: string; keyOpen?: boolean } = {}) => ({ google: googleConfigured(c.env), codes: codesAvailable(c.env), ...extra });
+app.get("/login", (c) => c.html(loginPage(undefined, loginOpts(c))));
 app.post("/login", async (c) => {
   const form = await c.req.parseBody();
   let key = String(form.key ?? "").trim();
   const fromUrl = key.match(/\/mcp\/([^/?#\s]+)/);
   if (fromUrl) key = fromUrl[1];
   const ws = await workspaceByToken(c.env.DB, key);
-  if (!ws) return c.html(loginPage("That key doesn't match any workspace. Check for missing characters.", googleConfigured(c.env)), 401);
+  if (!ws) return c.html(loginPage("That key doesn't match any workspace. Check for missing characters.", loginOpts(c, { keyOpen: true })), 401);
   login(c, ws.token);
   return c.redirect("/app", 303);
 });
@@ -108,14 +113,14 @@ app.get("/auth/google", async (c) => {
   }
   const state = randomId(32);
   setCookie(c, STATE_COOKIE, `${state}.${mode}`, { httpOnly: true, secure: true, sameSite: "Lax", path: "/auth", maxAge: 600 });
-  return c.redirect(authUrl(c.env, base(c), state, hint), 302);
+  return c.redirect(authUrl(c.env, base(c), state, mode, hint), 302);
 });
 
 app.get("/auth/google/callback", async (c) => {
   const [savedState, mode] = (getCookie(c, STATE_COOKIE) || "").split(".");
   deleteCookie(c, STATE_COOKIE, { path: "/auth", secure: true });
   const g = googleConfigured(c.env);
-  const failLogin = (msg: string) => c.html(loginPage(msg, g), 400);
+  const failLogin = (msg: string) => c.html(loginPage(msg, loginOpts(c)), 400);
   const toSettings = (code: string) => c.redirect(`/app/settings?gmail=${code}`, 303);
   if (!g) return failLogin("Google sign-in isn't set up on this server.");
   if (c.req.query("error")) return mode === "connect" ? toSettings("denied") : failLogin("Google sign-in was cancelled.");
@@ -147,7 +152,7 @@ app.get("/auth/google/callback", async (c) => {
       const token = randomId(32);
       await run(
         c.env.DB,
-        "INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at, google_sub) VALUES (?, ?, ?, ?, NULL, ?, ?)",
+        "INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at, google_sub, email_verified) VALUES (?, ?, ?, ?, NULL, ?, ?, 1)",
         id.name, id.email, token, id.name, nowISO(), id.sub,
       );
       ws = (await workspaceByToken(c.env.DB, token))!;
@@ -164,8 +169,31 @@ app.get("/auth/google/callback", async (c) => {
   }
   login(c, ws.token);
   if (mode === "connect") return toSettings(gmailConnected(c.env, ws) ? "connected" : "nosend");
-  if (!gmailConnected(c.env, ws)) return toSettings("nosend");
   return c.redirect(isNew ? "/app?welcome=1" : "/app", 303);
+});
+
+/* ---------- Email login code (passwordless; also signs up new emails) ---------- */
+app.post("/login/code", async (c) => {
+  const email = String((await c.req.parseBody()).email ?? "").slice(0, 300);
+  try {
+    const sentTo = await requestLoginCode(c.env, email);
+    return c.html(codePage(sentTo));
+  } catch (e) {
+    if (e instanceof UserError) return c.html(loginPage(e.message, loginOpts(c, { email })), 400);
+    throw e;
+  }
+});
+app.post("/login/verify", async (c) => {
+  const form = await c.req.parseBody();
+  const email = String(form.email ?? "").slice(0, 300);
+  try {
+    const { ws, isNew } = await verifyLoginCode(c.env, email, String(form.code ?? "").slice(0, 20));
+    login(c, ws.token);
+    return c.redirect(isNew ? "/app?welcome=1" : "/app", 303);
+  } catch (e) {
+    if (e instanceof UserError) return c.html(codePage(email.trim().toLowerCase(), e.message), 400);
+    throw e;
+  }
 });
 
 app.get("/demo", async (c) => {
@@ -220,7 +248,8 @@ async function jsonBody(c: C): Promise<Record<string, unknown>> {
 app.get("/app", async (c) => {
   const ws = c.get("ws");
   const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
-  return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats));
+  const emailHint = googleConfigured(c.env) && ws.token !== DEMO_TOKEN && isSimulated(c.env, ws);
+  return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats, emailHint));
 });
 app.get("/app/settings", (c) => {
   const ws = c.get("ws");
@@ -228,6 +257,7 @@ app.get("/app/settings", (c) => {
     google: googleConfigured(c.env),
     gmail: gmailConnected(c.env, ws) ? ws.gmail_address! : null,
     demo: ws.token === DEMO_TOKEN,
+    smtp: smtpConfigured(c.env) ? c.env.SMTP_USER! : null,
     notice: c.req.query("gmail") ?? null,
   }));
 });
@@ -247,8 +277,8 @@ app.get("/api/invoices", async (c) => {
 });
 app.post("/api/invoices/:number", (c) =>
   api(c, async () => {
-    const parsed = UpdateInvoiceSchema.safeParse({ ...(await jsonBody(c)), invoice_number: c.req.param("number") });
-    if (!parsed.success) throw new UserError(formatZodError(parsed.error));
+    const parsed = UpdateInvoiceSchema.safeParse(cleanEmails({ ...(await jsonBody(c)), invoice_number: c.req.param("number") }));
+    if (!parsed.success) throw new UserError(formatForPeople(parsed.error));
     const { changed } = await updateInvoice(c.env, c.get("ws"), parsed.data, "you");
     return { changed };
   }),
@@ -260,8 +290,8 @@ app.post("/api/invoices/:number/cancel", (c) => api(c, async () => (await cancel
 app.post("/api/gmail/disconnect", (c) => api(c, async () => (await disconnectGmail(c.env, c.get("ws")), {})));
 app.post("/api/settings", (c) =>
   api(c, async () => {
-    const parsed = SettingsSchema.safeParse(await jsonBody(c));
-    if (!parsed.success) throw new UserError(formatZodError(parsed.error));
+    const parsed = SettingsSchema.safeParse(cleanEmails(await jsonBody(c)));
+    if (!parsed.success) throw new UserError(formatForPeople(parsed.error));
     const s = parsed.data;
     await run(c.env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, email = ?, upi_id = ? WHERE id = ?", s.name, s.sender_name, s.email, s.upi_id || null, c.get("ws").id);
     return {};

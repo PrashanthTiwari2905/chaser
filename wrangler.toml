@@ -5,14 +5,14 @@ compatibility_date = "2025-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "chaser-db"
-database_id = "REPLACE_AFTER_CREATE"
+database_id = "580deed6-2f9a-4fa5-b123-08682e49c623"
 
 [triggers]
 crons = ["0 * * * *"]
 
 [vars]
 # Public base URL. If left as the placeholder, the app falls back to the request origin.
-APP_URL = "https://chaser.<your-subdomain>.workers.dev"
+APP_URL = "https://chaser.prashanth-tiwari.workers.dev"
 EMAIL_FROM = "Chaser <onboarding@resend.dev>"
 
 [observability]

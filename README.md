@@ -2,7 +2,7 @@
 
 **Claude writes the invoice. Chaser chases the payment.** A payment-chasing service for freelancers and small businesses in India that works from the Claude you already pay for.
 
-**Live app:** https://chaser.YOUR-SUBDOMAIN.workers.dev
+**Live app:** https://chaser.prashanth-tiwari.workers.dev
 
 > **No AI inside.** Chaser has no OpenAI, Anthropic or other AI SDKs or keys. Claude (on the customer's own plan) does all the thinking and writing over MCP. Chaser stores, hosts, schedules and sends.
 
@@ -21,7 +21,7 @@ You can also open `/demo` to log straight in. The demo has 3 invoices already: o
 In Claude, open **Settings → Connectors → Add custom connector**. Menu names change sometimes, so check Claude's help page on custom connectors if you can't find it. Name it **Chaser** and paste:
 
 ```
-https://chaser.YOUR-SUBDOMAIN.workers.dev/mcp/demo-chaser-reviewer-2026-key-0001
+https://chaser.prashanth-tiwari.workers.dev/mcp/demo-chaser-reviewer-2026-key-0001
 ```
 
 No OAuth is needed. Then enable Chaser in a chat from the tools menu.

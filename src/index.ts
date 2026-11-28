@@ -323,8 +323,8 @@ app.post("/api/settings", (c) =>
 );
 
 /** Save a Udyam registration (or "not registered") with its declaration. Used by the setup page and Settings. */
-async function saveMsme(c: C, body: Record<string, unknown>, registered: boolean) {
-  const ws = c.get("ws");
+async function saveMsme(c: C, body: Record<string, unknown>, registered: boolean, wsIn?: Workspace) {
+  const ws = wsIn ?? c.get("ws");
   const now = nowISO();
   if (!registered) {
     if (body.declare !== true) throw new UserError("Tick the declaration to continue.");
@@ -348,10 +348,24 @@ async function saveMsme(c: C, body: Record<string, unknown>, registered: boolean
 
 app.post("/api/setup", (c) =>
   api(c, async () => {
-    if (setupDone(c.get("ws"))) return { next: "/app" };
+    const ws = c.get("ws");
+    if (setupDone(ws)) return { next: "/app" };
     const body = await jsonBody(c);
-    await saveMsme(c, body, body.registered === true);
+    // The business name is confirmed here: sign-ups by email code only have a guess made from the email address.
+    const name = typeof body.business_name === "string" ? body.business_name.trim().replace(/\s+/g, " ") : "";
+    if (!name || name.length > 120) throw new UserError("Enter your business name (up to 120 characters).");
+    const named = { ...ws, name, sender_name: ws.sender_name === ws.name ? name : ws.sender_name };
+    await saveMsme(c, body, body.registered === true, named);
+    await run(c.env.DB, "UPDATE workspaces SET name = ?, sender_name = ? WHERE id = ?", named.name, named.sender_name, ws.id);
     return { next: "/app?welcome=1" };
+  }),
+);
+app.post("/api/settings/claude-send", (c) =>
+  api(c, async () => {
+    const body = await jsonBody(c);
+    if (typeof body.enabled !== "boolean") throw new UserError("Send enabled: true or false.");
+    await run(c.env.DB, "UPDATE workspaces SET claude_can_send = ? WHERE id = ?", body.enabled ? 1 : 0, c.get("ws").id);
+    return { enabled: body.enabled };
   }),
 );
 app.post("/api/settings/msme", (c) =>

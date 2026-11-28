@@ -84,6 +84,15 @@ export const UpdateInvoiceSchema = z.object({
     .describe("Replaces all reminders that have NOT been sent yet (already-sent reminders are kept as history)."),
 });
 
+export const SendInvoiceSchema = z.object({
+  invoice_number: InvoiceNumberSchema.shape.invoice_number,
+  confirm_client_email: z
+    .string()
+    .trim()
+    .max(254)
+    .describe("The client email address you are sending to, exactly as the user confirmed it. Chaser refuses to send if it doesn't match the invoice."),
+});
+
 export const ListInvoicesSchema = z.object({
   status: z.enum(LIST_STATUSES).optional().describe("Filter by status. viewed and overdue are derived from sent invoices."),
   client_name: z.string().trim().max(200).optional().describe("Case-insensitive substring match on client name."),

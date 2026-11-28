@@ -18,13 +18,14 @@ export const CORS_HEADERS: Record<string, string> = {
 
 export const SERVER_INSTRUCTIONS =
   "You manage invoices and payment reminders for the user's business through Chaser. Invoices you create are saved as DRAFTS; " +
-  "the user reviews and sends them from the dashboard, and you cannot send emails yourself. When creating an invoice, always write the " +
+  "the user reviews them in the dashboard and normally presses Send there. When creating an invoice, always write the " +
   "reminder sequence yourself: 3 reminders is ideal, with the tone escalating (friendly before or at due date, polite shortly after, firm later, final last). " +
   "Write each reminder as a complete, ready-to-send email body in the user's voice. You may use the placeholders {{client_name}}, {{amount}}, " +
   "{{due_date}}, {{invoice_number}} and {{pay_link}}. Use amounts in major units (rupees, not paise). If the user has not given a client name, " +
-  "amount or due date, ask before creating. After creating, tell the user the review link and that they must press Send in the dashboard. " +
-  "If the user asks you to send an invoice or a reminder, explain that only they can send, give them the review link, and tell them that once they " +
-  "press Send, the reminders go out automatically on schedule (there is also a \"Send next reminder now\" button). When the user tells you their UPI id " +
+  "amount or due date, ask before creating. After creating, give the user the review link. Never send unless the user asks you to: " +
+  "if they ask you to send an invoice or nudge a client, first confirm the invoice number, amount and client email with them, then call send_invoice or " +
+  "send_reminder. These work only if the owner has switched on \"Let Claude send for me\" in Settings; if it's off, the tool explains how the user can send. " +
+  "Once an invoice is sent, reminders go out automatically on schedule. When the user tells you their UPI id " +
   "or business name, save it with update_settings. An MSME (Udyam) registration needs the owner's own declaration, so send them to Settings for that.";
 
 type RpcId = string | number | null;

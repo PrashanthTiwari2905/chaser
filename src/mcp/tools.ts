@@ -7,7 +7,10 @@ import {
   ListInvoicesSchema,
   InvoiceNumberSchema,
   UpdateSettingsSchema,
+  SendInvoiceSchema,
 } from "../services/schemas";
+import { sendInvoice, sendNextReminderNow } from "../services/reminders";
+import { loadInvoice } from "../services/invoices";
 import { one, run } from "../db";
 import { createInvoice, updateInvoice, listInvoices, getInvoice, markPaid, UserError, type InvoiceDetail } from "../services/invoices";
 import { formatINR } from "../services/money";
@@ -93,8 +96,19 @@ function settingsText(ws: Workspace, base: string): string {
   ].join("\n");
 }
 
-const DRAFT_NOTE =
-  "This is a DRAFT. Nothing has been emailed. Tell the user to open the review link, check it, and press \"Send invoice\" in Chaser. You cannot send it yourself.";
+/** Claude may send only when the owner has switched it on in Settings. */
+function requireSendPermission(ws: Workspace, base: string, number: string) {
+  if (ws.claude_can_send) return;
+  throw new UserError(
+    `Sending through Claude is switched off for this workspace, so nothing was sent. The user can either press "Send" on the review page (${reviewUrl(base, number)}), ` +
+      `or switch on "Let Claude send for me" in Settings (${base}/app/settings#claude-send) and ask again.`,
+  );
+}
+
+const draftNote = (ws: Workspace) =>
+  ws.claude_can_send
+    ? "This is a DRAFT. Nothing has been emailed. The user can check it at the review link. If they ask you to send it, confirm the amount and client email with them, then call send_invoice."
+    : "This is a DRAFT. Nothing has been emailed. Tell the user to open the review link, check it, and press \"Send invoice\" in Chaser. (Sending through Claude is switched off in their Settings.)";
 
 export const TOOLS: Tool[] = [
   {
@@ -110,7 +124,7 @@ export const TOOLS: Tool[] = [
       const { env, ws, base } = ctx;
       const d = await createInvoice(env, ws, args, "claude");
       const upi = ws.upi_id ? "" : "\n\nThe user has no UPI id saved, so the pay page has no QR code. Ask for their UPI id and save it with update_settings.";
-      return `Created draft invoice ${d.invoice.number}.\n\n${describe(d, base, false, ctx)}\n\n${DRAFT_NOTE}${upi}`;
+      return `Created draft invoice ${d.invoice.number}.\n\n${describe(d, base, false, ctx)}\n\n${draftNote(ws)}${upi}`;
     },
   },
   {
@@ -125,7 +139,7 @@ export const TOOLS: Tool[] = [
       const { env, ws, base } = ctx;
       const { detail, changed } = await updateInvoice(env, ws, args, "claude");
       const head = changed.length ? `Updated ${detail.invoice.number}: ${changed.join(", ")}.` : `No changes were needed for ${detail.invoice.number}.`;
-      return `${head}\n\n${describe(detail, base, true, ctx)}${detail.status === "draft" ? `\n\n${DRAFT_NOTE}` : ""}`;
+      return `${head}\n\n${describe(detail, base, true, ctx)}${detail.status === "draft" ? `\n\n${draftNote(ws)}` : ""}`;
     },
   },
   {
@@ -208,6 +222,47 @@ export const TOOLS: Tool[] = [
       if (changed.length) await run(env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, upi_id = ? WHERE id = ?", next.name, next.sender_name, next.upi_id, ws.id);
       const head = changed.length ? `Saved: ${changed.map((k) => label[k]).join(", ")}.` : "Nothing changed; these were already saved.";
       return `${head}\n\n${settingsText({ ...cur, ...next }, base)}\n\nThese apply to every invoice and pay page straight away, including ones already sent.`;
+    },
+  },
+  {
+    name: "send_invoice",
+    title: "Send invoice to the client",
+    description:
+      "Email a DRAFT invoice to its client and start its reminder schedule. Works only if the owner has switched on \"Let Claude send for me\" in Chaser Settings; otherwise it explains how the user can send it. " +
+      "Only call this when the user has clearly asked you to send this invoice in this conversation. Before calling, tell the user the invoice number, amount and client email, and get their confirmation. " +
+      "Pass that email as confirm_client_email; Chaser refuses if it doesn't match the invoice.",
+    schema: SendInvoiceSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    async run({ env, ws, base }, args) {
+      const inv = await loadInvoice(env, ws, args.invoice_number);
+      requireSendPermission(ws, base, inv.number);
+      if (!inv.client_email) throw new UserError(`${inv.number} has no client email. Add one with update_invoice, confirm it with the user, then send.`);
+      if (args.confirm_client_email.toLowerCase() !== inv.client_email.toLowerCase()) {
+        throw new UserError(`Not sent: ${inv.number} goes to ${inv.client_email}, but you confirmed ${args.confirm_client_email}. Check with the user which address is right.`);
+      }
+      const r = await sendInvoice(env, ws, inv.number, base, "claude");
+      const d = (await getInvoice(env, ws, inv.number, 10))!;
+      const pending = d.reminders.filter((x) => x.status === "pending").length;
+      return `${r.simulated ? "Test mode: the email was written out in the invoice history but not delivered." : `Sent ${inv.number} to ${inv.client_email}.`} ` +
+        `${pending} reminder(s) are scheduled and will go out automatically until it's paid.\n\n${describe(d, base, false, { env, ws, base })}`;
+    },
+  },
+  {
+    name: "send_reminder",
+    title: "Send the next reminder now",
+    description:
+      "Send the next scheduled reminder for a SENT invoice right away, instead of waiting for its date. Works only if the owner has switched on \"Let Claude send for me\" in Settings. " +
+      "Reminders already go out automatically on schedule, so only call this when the user explicitly asks to nudge the client now, after confirming the invoice and client email with them.",
+    schema: SendInvoiceSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    async run({ env, ws, base }, args) {
+      const inv = await loadInvoice(env, ws, args.invoice_number);
+      requireSendPermission(ws, base, inv.number);
+      if (inv.client_email && args.confirm_client_email.toLowerCase() !== inv.client_email.toLowerCase()) {
+        throw new UserError(`Not sent: ${inv.number} goes to ${inv.client_email}, but you confirmed ${args.confirm_client_email}. Check with the user which address is right.`);
+      }
+      const r = await sendNextReminderNow(env, ws, inv.number, base, "claude");
+      return `${r.simulated ? "Test mode: reminder written out in the history, not delivered." : `Reminder sent to ${inv.client_email}.`} Subject: "${r.subject}".`;
     },
   },
 ];

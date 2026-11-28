@@ -46,6 +46,7 @@ sqlite.exec(readFileSync(path.join(root, "migrations/0002_google.sql"), "utf8"))
 sqlite.exec(readFileSync(path.join(root, "migrations/0003_login_codes.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0004_msme.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0005_msme_declaration.sql"), "utf8"));
+sqlite.exec(readFileSync(path.join(root, "migrations/0006_claude_send.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "seed/demo.sql"), "utf8"));
 
 const env = { DB, APP_URL: "https://chaser.test.workers.dev", EMAIL_FROM: "Chaser <onboarding@resend.dev>" };
@@ -92,7 +93,7 @@ const notif = await req("POST", MCP, { body: { jsonrpc: "2.0", method: "notifica
 check("notification returns 202 empty", notif.status === 202 && notif.text === "");
 const list = await rpc("tools/list");
 const tools = list.json?.result?.tools ?? [];
-check("tools/list returns 6 tools, none of them can send", tools.length === 6 && !tools.some((t) => /send|remind/.test(t.name)), tools.map((t) => t.name));
+check("tools/list returns 8 tools; the two send tools are marked destructive", tools.length === 8 && tools.filter((t) => t.annotations.destructiveHint === true).map((t) => t.name).join() === "send_invoice,send_reminder", tools.map((t) => t.name));
 check("tool schemas are clean objects", tools.every((t) => t.inputSchema.type === "object" && !t.inputSchema.$schema));
 check("read-only hints set", tools.find((t) => t.name === "list_invoices").annotations.readOnlyHint === true);
 check("ping returns {}", JSON.stringify((await rpc("ping")).json?.result) === "{}");
@@ -596,7 +597,7 @@ console.log("\nClaude saves business details (update_settings)");
   check("Claude's tool description sends the owner to Settings for it", tools.find((t) => t.name === "update_settings").description.includes("declaration"));
   check("empty call is refused", (await mc("update_settings", {})).isError === true);
   check("the login email can't be changed through Claude", !("email" in (tools.find((t) => t.name === "update_settings").inputSchema.properties)) && row().email === "dev@studio.in");
-  check("server instructions: Claude can't send, points to the review link", init.json.result.instructions.includes("only they can send") && init.json.result.instructions.includes("update_settings"));
+  check("server instructions: never send unless asked, confirm first, switch must be on", init.json.result.instructions.includes("Never send unless the user asks") && init.json.result.instructions.includes("Let Claude send for me") && init.json.result.instructions.includes("update_settings"));
   // Changing the login email in Settings: the new address isn't proven, so email-code login won't open this workspace.
   await req("POST", "/api/settings", { cookie: T, body: { name: "Dev Studio LLP", sender_name: "Dev Studio LLP", email: "Dev@Studio.in", upi_id: "devstudio@okhdfc" } });
   check("same email (other case): still verified", row().email_verified === 1);
@@ -623,9 +624,10 @@ console.log("\nOne-time setup: MSME question and declaration");
   const sp = await req("GET", "/app/setup", { cookie: A });
   check("setup page asks the question and parses", sp.status === 200 && sp.text.includes("Is your business a registered MSME?") && sp.text.includes("udyamregistration.gov.in") && scriptsParse(sp.text) === true);
 
-  const yes = { registered: true, msme_udyam: "udyam-gj-05-0001234", msme_size: "micro", msme_activity: "manufacturing" };
+  const yes = { business_name: "Meera Textiles", registered: true, msme_udyam: "udyam-gj-05-0001234", msme_size: "micro", msme_activity: "manufacturing" };
+  check("the business name is required", (await req("POST", "/api/setup", { cookie: A, body: { ...yes, business_name: " ", declare: true } })).json?.error?.includes("business name") && !row(A).msme_answered_at);
   check("no tick, no entry", (await req("POST", "/api/setup", { cookie: A, body: { ...yes, declare: false } })).json?.error?.includes("Tick the declaration") && !row(A).msme_answered_at);
-  check("'yes' needs a Udyam number", (await req("POST", "/api/setup", { cookie: A, body: { registered: true, msme_udyam: "", msme_size: "micro", msme_activity: "services", declare: true } })).status === 400);
+  check("'yes' needs a Udyam number", (await req("POST", "/api/setup", { cookie: A, body: { business_name: "Meera Textiles", registered: true, msme_udyam: "", msme_size: "micro", msme_activity: "services", declare: true } })).status === 400);
   check("'yes' needs a valid Udyam number", (await req("POST", "/api/setup", { cookie: A, body: { ...yes, msme_udyam: "12345", declare: true } })).status === 400);
   const done = await req("POST", "/api/setup", { cookie: A, body: { ...yes, declare: true } });
   const ra = row(A);
@@ -650,12 +652,42 @@ console.log("\nOne-time setup: MSME question and declaration");
   const pub = sqlite.prepare("SELECT public_id FROM invoices WHERE number = ? AND workspace_id = ?").get(num, ra.id).public_id;
   check("pay page: number marked as declared, with a link to check it", (await req("GET", `/i/${pub}`)).text.includes("Registration number declared by Meera Textiles") && (await req("GET", `/i/${pub}`)).text.includes('href="https://udyamregistration.gov.in/"'));
 
-  check("'no' also needs the tick", (await req("POST", "/api/setup", { cookie: B, body: { registered: false, declare: false } })).status === 400 && !row(B).msme_answered_at);
-  await req("POST", "/api/setup", { cookie: B, body: { registered: false, declare: true } });
+  check("'no' also needs the tick", (await req("POST", "/api/setup", { cookie: B, body: { business_name: "Kabir Films", registered: false, declare: false } })).status === 400 && !row(B).msme_answered_at);
+  sqlite.prepare("UPDATE workspaces SET name = 'Kabir Films2006', sender_name = 'Kabir Films2006' WHERE token = ?").run(B); // a name guessed from the email
+  await req("POST", "/api/setup", { cookie: B, body: { business_name: "  Kabir   Rao Films ", registered: false, declare: true } });
+  check("the name typed at setup replaces the guessed one, everywhere", row(B).name === "Kabir Rao Films" && row(B).sender_name === "Kabir Rao Films" && row(B).msme_declaration.startsWith("I, the owner of Kabir Rao Films, declare"));
   check("'not registered' is declared and remembered", !!row(B).msme_answered_at && row(B).msme_udyam === null && row(B).msme_declaration.includes("does not have a Udyam (MSME) registration"));
   check("and the app opens", (await req("GET", "/app", { cookie: B })).status === 200);
   check("the demo workspace has already answered", (await req("GET", "/app", { cookie: DEMO })).status === 200);
   autoSetup = true;
+}
+
+console.log("\nOpt-in: Claude sends only when the owner switches it on");
+{
+  const T = "ClaudeSendToken00000000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES ('Nisha Design', 'nisha@design.in', ?, 'Nisha Design', 'nisha@okaxis', ?)").run(T, new Date().toISOString());
+  const row = () => sqlite.prepare("SELECT * FROM workspaces WHERE token = ?").get(T);
+  const mc = async (name, args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json.result;
+  const c = await mc("create_invoice", { client_name: "Orbit", client_email: "pay@orbit.in", title: "Logo", items: [{ description: "Logo", unit_price: 20000 }], due_in_days: 10 });
+  const num = c.content[0].text.match(/INV-\d{4}/)[0];
+  const status = () => sqlite.prepare("SELECT status FROM invoices WHERE number = ? AND workspace_id = ?").get(num, row().id).status;
+  check("off by default: Claude is told to press Send, the draft note says so", row().claude_can_send === 0 && c.content[0].text.includes("switched off in their Settings"));
+  const off = await mc("send_invoice", { invoice_number: num, confirm_client_email: "pay@orbit.in" });
+  check("off: send_invoice refuses and explains both ways to send", off.isError === true && off.content[0].text.includes("press \"Send\"") && off.content[0].text.includes("/app/settings#claude-send") && status() === "draft");
+  check("Settings shows the switch, off", (await req("GET", "/app/settings", { cookie: T })).text.includes("Let Claude send for me") && !(await req("GET", "/app/settings", { cookie: T })).text.includes('id="cs" checked'));
+  check("the switch needs a real true/false", (await req("POST", "/api/settings/claude-send", { cookie: T, body: { enabled: "yes" } })).status === 400);
+  check("owner switches it on", (await req("POST", "/api/settings/claude-send", { cookie: T, body: { enabled: true } })).json?.enabled === true && row().claude_can_send === 1);
+  const wrong = await mc("send_invoice", { invoice_number: num, confirm_client_email: "someone@else.in" });
+  check("on, but the confirmed email doesn't match: nothing sent", wrong.isError === true && wrong.content[0].text.includes("goes to pay@orbit.in") && status() === "draft");
+  const ok = await mc("send_invoice", { invoice_number: num, confirm_client_email: "PAY@orbit.in" });
+  check("on and confirmed: Claude sends it, reminders scheduled", !ok.isError && status() === "sent" && ok.content[0].text.includes("reminder(s) are scheduled"), ok.content[0].text);
+  const ev = sqlite.prepare("SELECT detail FROM events WHERE type = 'sent' AND invoice_id = (SELECT id FROM invoices WHERE number = ? AND workspace_id = ?)").get(num, row().id).detail;
+  check("history records that Claude sent it", JSON.parse(ev).by === "claude");
+  check("sending twice is refused", (await mc("send_invoice", { invoice_number: num, confirm_client_email: "pay@orbit.in" })).isError === true);
+  const rm = await mc("send_reminder", { invoice_number: num, confirm_client_email: "pay@orbit.in" });
+  check("Claude can nudge now with send_reminder", !rm.isError && rm.content[0].text.includes("Subject:"), rm.content[0].text);
+  await req("POST", "/api/settings/claude-send", { cookie: T, body: { enabled: false } });
+  check("switched off again: send_reminder refuses", (await mc("send_reminder", { invoice_number: num, confirm_client_email: "pay@orbit.in" })).isError === true && row().claude_can_send === 0);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

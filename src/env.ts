@@ -45,6 +45,7 @@ export interface Workspace {
   msme_answered_at?: string | null;
   msme_declared_at?: string | null;
   msme_declaration?: string | null;
+  claude_can_send?: number;
 }
 
 /** Fixed key for the reviewer demo workspace (seed/demo.sql). Emails here are always simulated. */

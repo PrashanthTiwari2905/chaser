@@ -92,6 +92,11 @@ ${msmeSection(ws, o.bankRate ?? DEFAULT_BANK_RATE)}
   <p class="small muted" style="margin-top:12px">It stays the same every time you sign in as <b style="font-weight:500;color:var(--text)">${escape(ws.email)}</b>, so you add it to Claude once. A different email means a different workspace and a different address. The last part of this address is your login key. Use it at <a href="/login">/login</a> on another device.</p>
 </div></section>
 
+<section class="set" id="claude-send"><div><h2>Sending</h2><p class="d">Who can email your clients.</p></div><div>
+  <label class="decl" style="display:grid;grid-template-columns:22px 1fr;gap:12px;align-items:start;cursor:pointer;margin-top:0"><input type="checkbox" id="cs" ${ws.claude_can_send ? "checked" : ""}><span class="small" style="line-height:1.6"><b style="font-weight:500">Let Claude send for me</b><br><span class="muted">When this is on and you ask Claude to send an invoice or nudge a client, it confirms the invoice and the client's email with you, then sends. When it's off, only you can send, by pressing Send here in Chaser. Anyone holding your connector link could send emails while it's on, so keep that link private.</span></span></label>
+  <p class="small" id="cs-msg" role="status" style="margin-top:10px">${ws.claude_can_send ? "On: Claude can send after confirming with you." : "Off: only you can send."}</p>
+</div></section>
+
 <section class="set" id="email"><div><h2>Email</h2><p class="d">${o.gmail ? "Your Gmail" : o.demo || simulated ? "Test mode" : "Live"}</p></div><div>
   ${emailSection(ws, o, simulated)}
 </div></section>
@@ -120,6 +125,9 @@ var data={msme_udyam:mval('msme_udyam').trim(),msme_size:mval('msme_size'),msme_
 fetch('/api/settings/msme',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}).then(function(r){return r.json()}).then(function(d){
 if(d.error){m.style.color='var(--danger)';m.textContent=d.error;return}try{sessionStorage.setItem('flash',d.covered?'MSME protection is on':'Saved')}catch(x){}location.reload()}).catch(function(){m.textContent='Could not save'})});
 msync();
+var cs=document.getElementById('cs');cs.addEventListener('change',function(){var on=cs.checked;cs.disabled=true;
+fetch('/api/settings/claude-send',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:on})}).then(function(r){return r.json()}).then(function(d){cs.disabled=false;
+if(d.error){cs.checked=!on;flash(d.error,true);return}document.getElementById('cs-msg').textContent=on?'On: Claude can send after confirming with you.':'Off: only you can send.';flash(on?'Claude can now send for you':'Only you can send now')}).catch(function(){cs.disabled=false;cs.checked=!on;flash('Could not save. Please try again.',true)})});
 var off=document.getElementById('gm-off');if(off)off.addEventListener('click',function(){if(!off.classList.contains('armed')){off.classList.add('armed');off.dataset.o=off.textContent;off.textContent=off.dataset.arm;setTimeout(function(){off.classList.remove('armed');off.textContent=off.dataset.o},4000);return}off.disabled=true;
 fetch('/api/gmail/disconnect',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(function(r){if(!r.ok)throw 0;location.href='/app/settings?gmail=disconnected'}).catch(function(){off.disabled=false;flash('Could not disconnect. Please try again.',true)})});`;
   return page({ title: "Settings · Chaser", nav: "settings", wsName: ws.name, body, script });

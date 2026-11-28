@@ -70,6 +70,12 @@ const STYLE = `<style>
 .qr{background:#fff;padding:8px;border:1px solid var(--border);line-height:0}
 .qr svg{width:176px;height:176px}
 .apps{font-size:13px;color:var(--faint);margin-top:12px}
+.pay-desk .only-phone,.pay-phone .only-desk{display:none!important}
+.pay-phone .pay{grid-template-columns:1fr;text-align:center;justify-items:center}
+.pay-phone .qr{display:none}.pay-phone.showqr .qr{display:block}
+.bigpay{display:flex;align-items:center;justify-content:center;width:100%;height:56px;font-size:17px;margin-top:6px}
+.opening{font-size:13px;color:var(--muted);margin-top:10px}
+.ref{max-width:230px;height:40px;font-family:var(--mono);font-size:14px;text-transform:uppercase}.ref::placeholder{text-transform:none;font-family:var(--sans,inherit)}
 .claimrow{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:24px;padding-top:18px;border-top:1px solid var(--border)}
 .preview{border-left:3px solid var(--warn);background:var(--warn-soft);padding:10px 16px;margin-bottom:18px;font-size:14px}
 .thanks{display:none}.claimed .thanks{display:block}.claimed .claim-btn,.claimed .claim-q{display:none}
@@ -110,7 +116,10 @@ function legalBlock(ws: Workspace, inv: InvoiceRow, m: MsmeInfo | null | undefin
 </section>`;
 }
 
-export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean; msme?: MsmeInfo | null }): string {
+/** Rough phone check from the User-Agent; the page script refines it with the screen and pointer type. */
+export const isPhoneUA = (ua: string) => /Android|iPhone|iPod|Mobile|Windows Phone|Opera Mini|IEMobile/i.test(ua) && !/iPad/i.test(ua);
+
+export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean; msme?: MsmeInfo | null; phone?: boolean; autoPay?: boolean }): string {
   const rb = ribbon(inv);
   const payable = inv.status === "sent" || (opts.ownerPreview && inv.status === "draft");
   const showUpi = payable && inv.currency === "INR" && !!upiFor(ws, inv);
@@ -127,22 +136,31 @@ export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opt
     )
     .join("");
 
+  const rejected = !claimed && inv.status === "sent" && !!inv.claim_rejected_at;
+  const amount = escape(formatINR(inv.total_paise));
+  const upiId = escape(upiFor(ws, inv));
+  // Computer: scan the QR with a phone. Phone: one big button that opens the UPI app (QR only on request).
   const payBlock = !payable
     ? ""
-    : `<section class="slip noprint${claimed ? " claimed" : ""}" id="paybox">
+    : `<section class="slip noprint ${opts.phone ? "pay-phone" : "pay-desk"}${claimed ? " claimed" : ""}" id="paybox">
   <p class="label">Payment</p>
-  <h2 style="margin-top:8px">Pay ${escape(formatINR(inv.total_paise))} to ${escape(ws.sender_name)}</h2>
+  <h2 style="margin-top:8px">Pay ${amount} to ${escape(ws.sender_name)}</h2>
+  ${rejected ? `<div class="banner banner-warn" style="margin-top:14px"><div class="small"><b style="font-weight:500">${escape(ws.sender_name)} hasn't received your payment yet.</b> <span class="muted">Please check your UPI app. If the money went through, add the UPI reference (UTR) below and press "I've paid" again. If it didn't, you can pay now.</span></div></div>` : ""}
   ${
     showUpi
-      ? `<div class="pay"><div class="qr">${qrSvg(link)}</div><div>
-      <p class="muted">Scan the code with any UPI app. On your phone, tap the button and the amount is filled in for you.</p>
-      <a class="btn btn-primary" style="margin-top:16px;height:44px;padding:0 20px" href="${escape(link)}">Open my UPI app</a>
-      <p class="small muted" style="margin-top:14px">UPI id <span class="mono" id="upi" style="color:var(--text)">${escape(upiFor(ws, inv))}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p>
-      <p class="apps">GPay · PhonePe · Paytm · BHIM · any bank app</p></div></div>`
+      ? `<div class="pay"><div class="qr">${qrSvg(link)}</div><div style="width:100%">
+      <p class="muted only-desk">Open any UPI app on your phone and scan this code. The amount is filled in for you.</p>
+      <a class="btn btn-primary bigpay only-phone" id="upi-go" href="${escape(link)}">Pay ${amount} with UPI app</a>
+      <p class="opening only-phone" id="opening" hidden>Opening your UPI app… If nothing happens, tap the button above.</p>
+      <p class="small muted" style="margin-top:14px">UPI id <span class="mono" id="upi" style="color:var(--text)">${upiId}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p>
+      <p class="apps">GPay · PhonePe · Paytm · BHIM · any bank app</p>
+      <p class="only-phone small" style="margin-top:6px"><button class="btn btn-sm btn-ghost" type="button" id="showqr">Paying from another phone? Show the QR code</button></p></div></div>`
       : `<p class="muted" style="margin-top:8px">Please pay using the details in the notes above, or reply to the email this came with.</p>`
   }
   <div class="claimrow">
-    <span class="claim-q muted small">Already paid?</span><button class="btn claim-btn" id="claim" type="button">I've paid</button>
+    <span class="claim-q muted small">Already paid?</span>
+    <input class="ref claim-q" id="ref" maxlength="40" placeholder="UPI reference (optional)" aria-label="UPI transaction reference (UTR), optional" autocomplete="off" spellcheck="false">
+    <button class="btn claim-btn" id="claim" type="button">I've paid</button>
     <p class="thanks banner banner-ok" role="status" style="flex:1">Thanks, ${escape(ws.sender_name)} will confirm your payment.</p>
   </div>
 </section>`;
@@ -167,8 +185,14 @@ ${payBlock}
 <p class="by">${LOGO.replace('width="22" height="22"', 'width="15" height="15"')} Sent with Chaser on behalf of ${escape(ws.sender_name)}</p>
 </div>`;
 
-  const script = `var b=document.getElementById('claim');if(b)b.addEventListener('click',function(){b.disabled=true;
-fetch('/api/public/'+${jsonForScript(inv.public_id)}+'/claimed',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+  const autoPay = !!opts.autoPay && !!opts.phone && showUpi && inv.status === "sent" && !claimed && !opts.ownerPreview;
+  const script = `var box=document.getElementById('paybox');
+if(box&&box.classList.contains('pay-desk')&&window.matchMedia&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<600){box.classList.remove('pay-desk');box.classList.add('pay-phone')}
+var sq=document.getElementById('showqr');if(sq)sq.addEventListener('click',function(){box.classList.add('showqr');sq.parentNode.hidden=true});
+if(${autoPay ? "true" : "false"}&&box&&box.classList.contains('pay-phone')){var k='upi-auto-'+${jsonForScript(inv.public_id)},seen=false;try{seen=sessionStorage.getItem(k);sessionStorage.setItem(k,'1')}catch(e){}
+if(!seen){document.getElementById('opening').hidden=false;setTimeout(function(){location.href=document.getElementById('upi-go').href},500)}}
+var b=document.getElementById('claim');if(b)b.addEventListener('click',function(){b.disabled=true;var r=document.getElementById('ref');
+fetch('/api/public/'+${jsonForScript(inv.public_id)}+'/claimed',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ref:r?r.value:''})})
 .then(function(r){if(!r.ok)throw 0;document.getElementById('paybox').classList.add('claimed')}).catch(function(){b.disabled=false;flash('Something went wrong. Please try again.',true)})});`;
 
   return page({ title: `Invoice ${inv.number} from ${ws.sender_name}`, body, bare: true, head: STYLE, script });

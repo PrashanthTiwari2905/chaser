@@ -9,7 +9,7 @@ import {
   UpdateSettingsSchema,
   SendInvoiceSchema,
 } from "../services/schemas";
-import { sendInvoice, sendNextReminderNow } from "../services/reminders";
+import { sendInvoice, sendNextReminderNow, rejectClaim } from "../services/reminders";
 import { loadInvoice } from "../services/invoices";
 import { one, run } from "../db";
 import { createInvoice, updateInvoice, listInvoices, getInvoice, markPaid, UserError, type InvoiceDetail } from "../services/invoices";
@@ -47,7 +47,10 @@ function describe(d: InvoiceDetail, base: string, full: boolean, ctx?: ToolCtx):
   const m = ctx ? msmeInfo(ctx.env, ctx.ws, inv) : null;
   L.push(`${inv.number} · ${inv.client_name}${inv.client_email ? ` <${inv.client_email}>` : " (no client email yet)"}`);
   L.push(`Title: ${inv.title}`);
-  L.push(`Status: ${d.status.toUpperCase()}${inv.client_claimed_paid_at && inv.status === "sent" ? " (client says they have paid, awaiting your confirmation)" : ""}`);
+  const claim = inv.status !== "sent" ? ""
+    : inv.client_claimed_paid_at ? ` (client says they have paid${inv.client_claim_ref ? `, UPI reference ${inv.client_claim_ref}` : ", no UPI reference given"}; the user should check their bank, then mark_paid or payment_not_received)`
+    : inv.claim_rejected_at ? " (the client said they paid, but the user marked it not received; reminders continue)" : "";
+  L.push(`Status: ${d.status.toUpperCase()}${claim}`);
   const upi = inv.upi_id || ctx?.ws.upi_id;
   L.push(`Paid into UPI: ${upi ? `${upi}${inv.upi_id ? " (this invoice only)" : " (default from Settings)"}` : "none set, so the pay page has no QR code"}`);
   L.push(`Total: ${formatINR(inv.total_paise)} · Issued ${fmtDate(inv.issue_date)} · Due ${fmtDate(inv.due_date)}${inv.status === "sent" ? ` (${dueWords(inv.due_date)})` : ""}`);
@@ -266,6 +269,25 @@ export const TOOLS: Tool[] = [
       }
       const r = await sendNextReminderNow(env, ws, inv.number, base, "claude");
       return `${r.simulated ? "Test mode: reminder written out in the history, not delivered." : `Reminder sent to ${inv.client_email}.`} Subject: "${r.subject}".`;
+    },
+  },
+  {
+    name: "payment_not_received",
+    title: "Payment not received",
+    description:
+      "Use when the client pressed \"I've paid\" but the user checked and the money hasn't arrived. Clears the claim, keeps reminders going, and emails the client politely " +
+      "asking them to check and send their UPI reference (UTR). Emails the client, so it works only if the owner has switched on \"Let Claude send for me\" in Settings. " +
+      "Only call after the user clearly says the payment did not arrive; confirm the invoice and client email with them first.",
+    schema: SendInvoiceSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    async run({ env, ws, base }, args) {
+      const inv = await loadInvoice(env, ws, args.invoice_number);
+      requireSendPermission(ws, base, inv.number);
+      if (inv.client_email && args.confirm_client_email.toLowerCase() !== inv.client_email.toLowerCase()) {
+        throw new UserError(`Nothing changed: ${inv.number} goes to ${inv.client_email}, but you confirmed ${args.confirm_client_email}. Check with the user.`);
+      }
+      const r = await rejectClaim(env, ws, inv.number, base, "claude");
+      return `${inv.number} marked as not received. ${r.emailed ? (r.simulated ? "Test mode: the email to the client was written out in the history, not delivered." : `${inv.client_email} was asked to check and send their UPI reference.`) : "No client email on file, so nobody was emailed."} Reminders continue until it's paid.`;
     },
   },
 ];

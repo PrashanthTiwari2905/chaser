@@ -4,7 +4,7 @@ import { appUrl, type Env, type Workspace } from "../env";
 import { one, many, run, type InvoiceRow, type ReminderRow } from "../db";
 import { nowISO, todayIST } from "./dates";
 import { sendEmail, type EmailResult } from "./email";
-import { invoiceEmail, renderEmail, type RenderedEmail } from "./templates";
+import { invoiceEmail, renderEmail, notReceivedEmail, type RenderedEmail } from "./templates";
 import { msmeInfo, msmeEmailNote } from "./msme";
 import { UserError, loadInvoice, eventStmt, eventDetail, type Actor } from "./invoices";
 
@@ -74,6 +74,29 @@ async function deliverReminder(env: Env, ws: Workspace, inv: InvoiceRow, rem: Re
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The owner checked and the client's "I've paid" money hasn't arrived: clear the claim, keep reminders going,
+ *  and tell the client politely (asking for their UPI reference). */
+export async function rejectClaim(env: Env, ws: Workspace, rawNumber: string, base: string, by: Actor) {
+  const inv = await loadInvoice(env, ws, rawNumber);
+  if (inv.status !== "sent" || !inv.client_claimed_paid_at) throw new UserError(`${inv.number} has no "I've paid" claim waiting for you.`);
+  const now = nowISO();
+  const claim = await run(env.DB, "UPDATE invoices SET client_claimed_paid_at = NULL, claim_rejected_at = ?, updated_at = ? WHERE id = ? AND client_claimed_paid_at IS NOT NULL AND status = 'sent'", now, now, inv.id);
+  if (claim.meta.changes !== 1) throw new UserError("Someone just changed this invoice. Refresh and try again.");
+  const ref = inv.client_claim_ref ? ` (they gave UPI reference ${inv.client_claim_ref})` : "";
+  let emailed: { simulated: boolean } | null = null;
+  if (inv.client_email) {
+    const mail = notReceivedEmail(inv, ws, payLink(base, inv));
+    const res = await sendEmail(env, ws, { to: inv.client_email, ...mail });
+    if (res.ok) emailed = { simulated: res.simulated };
+    await eventStmt(env, inv.id, res.ok ? "claim_rejected" : "email_failed",
+      res.ok ? eventDetail(by, `Payment not received${ref}. Client told; reminders continue.`, emailEventExtra(inv.client_email, mail, res))
+        : eventDetail(by, `Payment not received${ref}, but the email to the client failed: ${res.error}`)).run();
+  } else {
+    await eventStmt(env, inv.id, "claim_rejected", eventDetail(by, `Payment not received${ref}. Reminders continue.`)).run();
+  }
+  return { emailed: !!emailed, simulated: emailed?.simulated ?? false };
+}
 
 /** Demo helper: send the next pending reminder immediately instead of waiting for the hourly cron. */
 export async function sendNextReminderNow(env: Env, ws: Workspace, rawNumber: string, base: string, by: Actor) {

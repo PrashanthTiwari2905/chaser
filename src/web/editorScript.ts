@@ -88,7 +88,7 @@ function renderSide(){var st=S.status;var h='<div class="panel"><div class="row 
 (S.paidAt?'<div class="kv"><span>Paid</span><span>'+esc(S.paidAt)+'</span></div>':'')+'</div><div class="actions" style="margin-top:16px">';
 
 if(S.rawStatus==='draft'){h+='<button class="btn btn-primary" data-act="send" data-arm="Send to '+esc(S.clientEmail||'client')+'?">Send invoice</button>'+(S.clientEmail?'':'<div class="hint" style="margin:-2px 0 4px">Add the client email first.</div>')+'<button class="btn" data-act="save">Save draft</button>'}
-if(S.rawStatus==='sent'){h+=(S.claimedAt?'<button class="btn btn-primary" data-act="paid">Confirm payment received</button>':'')+'<button class="btn" data-act="remind">Send next reminder now</button>'+(S.claimedAt?'':'<button class="btn" data-act="paid" data-arm="Confirm: mark as paid?">Mark paid</button>')+'<button class="btn" data-act="save">Save changes</button>'}
+if(S.rawStatus==='sent'){h+=(S.claimedAt?'<button class="btn btn-primary" data-act="paid">Confirm payment received</button><button class="btn btn-danger" data-act="notrec" data-arm="Click again: tell the client it hasn\'t arrived">Not received</button>':'')+'<button class="btn" data-act="remind">Send next reminder now</button>'+(S.claimedAt?'':'<button class="btn" data-act="paid" data-arm="Confirm: mark as paid?">Mark paid</button>')+'<button class="btn" data-act="save">Save changes</button>'}
 if(S.editable)h+='<button class="btn btn-ghost btn-danger" data-act="cancel" data-arm="Click again to cancel invoice">Cancel invoice</button>';
 h+='<div class="err-inline" id="act-err" role="alert"></div></div></div>';
 if(S.msme){var m=S.msme;h+='<div class="panel"><span class="label">MSME protection</span><div style="margin-top:12px">'+
@@ -103,7 +103,7 @@ if(S.simulatedEmail)h+='<div class="banner"><div class="small"><b style="font-we
 h+='<div class="panel"><span class="label">History</span><div style="margin-top:16px">'+renderTimeline()+'</div></div>';
 document.getElementById('side').innerHTML=h}
 
-var EV={created:'Created',edited:'Edited',sent:'Invoice sent',reminder_sent:'Reminder sent',viewed:'Viewed by client',claimed_paid:'Client says paid',paid:'Marked paid',cancelled:'Cancelled',email_failed:'Email failed'};
+var EV={created:'Created',edited:'Edited',sent:'Invoice sent',reminder_sent:'Reminder sent',viewed:'Viewed by client',claimed_paid:'Client says paid',claim_rejected:'Payment not received',paid:'Marked paid',cancelled:'Cancelled',email_failed:'Email failed'};
 var BY={claude:'by Claude',you:'by you',client:'',system:'automatic'};
 function renderTimeline(){if(!S.events.length)return '<p class="muted small">Nothing yet.</p>';
 return '<ul class="tl">'+S.events.map(function(e){var m=e.email;
@@ -113,7 +113,9 @@ return '<li class="t-'+esc(e.type)+'"><div><b style="font-weight:500">'+esc(EV[e
 
 function renderBanners(){var h='';
 if(S.rawStatus==='draft')h+='<div class="banner banner-info"><div><b>'+(S.createdBy==='claude'?'Drafted by Claude.':'Draft.')+' Read it over, then press Send.</b> <span class="muted">Nothing has been emailed. Anything you change here, Claude will see.</span></div></div>';
-if(S.claimedAt)h+='<div class="banner banner-warn"><div style="flex:1"><b>Client says they have paid</b> <span class="muted">('+esc(S.claimedAt)+'). Check your bank or UPI app, then confirm to stop reminders.</span></div><button class="btn btn-sm btn-primary" data-act="paid">Confirm</button></div>';
+if(S.claimedAt)h+='<div class="banner banner-warn"><div style="flex:1"><b>Client says they have paid</b> <span class="muted">('+esc(S.claimedAt)+').'+(S.claimRef?' UPI reference: <b class="mono" style="color:var(--text)">'+esc(S.claimRef)+'</b>.':' No UPI reference given.')+' Check your bank or UPI app. If the money is there, confirm to stop reminders. If not, press Not received and Chaser will let them know.</span></div>'+
+'<span class="row" style="gap:8px"><button class="btn btn-sm btn-primary" data-act="paid">Confirm</button><button class="btn btn-sm btn-danger" data-act="notrec" data-arm="Click again to confirm">Not received</button></span></div>';
+if(S.claimRejectedAt)h+='<div class="banner"><div><b>You marked the client\'s payment as not received</b> <span class="muted">('+esc(S.claimRejectedAt)+'). They were asked to check and send the UPI reference. Reminders continue until it\'s paid.</span></div></div>';
 if(S.rawStatus==='paid')h+='<div class="banner banner-ok"><div><b>Paid</b> on '+esc(S.paidAt)+'. All remaining reminders were stopped.</div></div>';
 if(S.rawStatus==='cancelled')h+='<div class="banner"><div><b>Cancelled.</b> No more reminders will be sent and the pay page shows it as cancelled.</div></div>';
 document.getElementById('banners').innerHTML=h;
@@ -158,6 +160,7 @@ if(a==='save')p=save().then(function(d){done(d.changed&&d.changed.length?'Saved:
 if(a==='send')p=(dirty?save():Promise.resolve()).then(function(){return post('/send')}).then(function(d){done('Invoice sent to '+S.clientEmail+(d.simulated?' (simulated)':''))});
 if(a==='remind')p=(dirty?save():Promise.resolve()).then(function(){return post('/remind')}).then(function(d){done('Reminder sent'+(d.simulated?' (simulated)':'')+': '+d.subject)});
 if(a==='paid')p=post('/paid').then(function(){done('Marked paid. Reminders stopped.')});
+if(a==='notrec')p=post('/not-received').then(function(d){done(d.emailed?'Marked not received. The client was emailed'+(d.simulated?' (simulated)':'')+'.':'Marked not received. Reminders continue.')});
 if(a==='cancel')p=post('/cancel').then(function(){done('Invoice cancelled')});
 if(p)p.catch(function(err){busy(b,false);b.classList.remove('armed');if(b.dataset.orig)b.textContent=b.dataset.orig;showErr(err.message)})});
 

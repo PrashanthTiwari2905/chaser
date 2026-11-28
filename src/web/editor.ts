@@ -76,6 +76,8 @@ export function editorState(d: InvoiceDetail, publicUrl: string, simulatedEmail:
     sentAt: fmtDateTime(inv.sent_at),
     paidAt: fmtDateTime(inv.paid_at),
     claimedAt: inv.status === "sent" ? fmtDateTime(inv.client_claimed_paid_at) : "",
+    claimRef: inv.status === "sent" && inv.client_claimed_paid_at ? inv.client_claim_ref ?? "" : "",
+    claimRejectedAt: inv.status === "sent" && !inv.client_claimed_paid_at ? fmtDateTime(inv.claim_rejected_at) : "",
     today: todayIST(),
     simulatedEmail,
     msme: msmeForClient(msme, inv.status),
@@ -122,7 +124,7 @@ const STYLE = `<style>
 .tl li::before{content:"";position:absolute;left:0;top:7px;width:7px;height:7px;border-radius:50%;background:var(--surface);border:1.5px solid var(--faint)}
 .tl li::after{content:"";position:absolute;left:4px;top:18px;bottom:2px;width:1px;background:var(--border)}.tl li:last-child::after{display:none}
 .tl li.t-sent::before,.tl li.t-reminder_sent::before{background:var(--text);border-color:var(--text)}.tl li.t-viewed::before{border-color:var(--info);background:var(--info)}.tl li.t-paid::before{background:var(--ok);border-color:var(--ok)}
-.tl li.t-claimed_paid::before{background:var(--warn);border-color:var(--warn)}.tl li.t-email_failed::before{background:var(--danger);border-color:var(--danger)}
+.tl li.t-claimed_paid::before{background:var(--warn);border-color:var(--warn)}.tl li.t-claim_rejected::before{background:var(--danger);border-color:var(--danger)}.tl li.t-email_failed::before{background:var(--danger);border-color:var(--danger)}
 .tl .when{font-family:var(--mono);font-size:11px;color:var(--faint);margin-top:1px}
 .tl details{margin-top:6px}.tl summary{cursor:pointer;font-size:13px;color:var(--muted);text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:3px}
 .mail{margin-top:8px;border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;background:var(--bg);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}

@@ -8,7 +8,7 @@ import { normalizeUdyam, bankRate, msmeInfo, setupDone, declarationText, notRegi
 import { setupPage } from "./web/setup";
 import { UpdateInvoiceSchema, SettingsSchema, MsmeSettingsSchema, NewWorkspaceSchema, formatZodError, formatForPeople, cleanEmails } from "./services/schemas";
 import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
-import { sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
+import { rejectClaim, sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
 import { isSimulated } from "./services/email";
 import { googleConfigured, gmailConnected, authUrl, exchangeCode, encryptToken, disconnectGmail } from "./services/google";
 import { handleMcp, rpcResponse, CORS_HEADERS } from "./mcp/handler";
@@ -18,7 +18,7 @@ import { codesAvailable, requestLoginCode, verifyLoginCode } from "./services/lo
 import { smtpConfigured } from "./services/smtp";
 import { dashboardPage, rowsForClient, statsForClient } from "./web/dashboard";
 import { editorPage } from "./web/editor";
-import { publicPage, notAvailablePage } from "./web/publicPage";
+import { publicPage, notAvailablePage, isPhoneUA } from "./web/publicPage";
 import { settingsPage } from "./web/settings";
 import { privacyPage, termsPage } from "./web/legal";
 
@@ -308,6 +308,7 @@ app.post("/api/invoices/:number", (c) =>
 app.post("/api/invoices/:number/send", (c) => api(c, () => sendInvoice(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
 app.post("/api/invoices/:number/remind", (c) => api(c, () => sendNextReminderNow(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
 app.post("/api/invoices/:number/paid", (c) => api(c, async () => ({ already: (await markPaid(c.env, c.get("ws"), c.req.param("number"), "you")).already })));
+app.post("/api/invoices/:number/not-received", (c) => api(c, () => rejectClaim(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
 app.post("/api/invoices/:number/cancel", (c) => api(c, async () => (await cancelInvoice(c.env, c.get("ws"), c.req.param("number"), "you"), {})));
 app.post("/api/gmail/disconnect", (c) => api(c, async () => (await disconnectGmail(c.env, c.get("ws")), {})));
 app.post("/api/settings", (c) =>
@@ -378,7 +379,8 @@ app.post("/api/settings/msme", (c) =>
 
 /* ---------- Public pay page ---------- */
 app.post("/api/public/:publicId/claimed", async (c) => {
-  const r = await claimPaid(c.env, c.req.param("publicId"));
+  const body = await c.req.json().catch(() => ({}));
+  const r = await claimPaid(c.env, c.req.param("publicId"), (body as { ref?: unknown })?.ref);
   return r === "not_found" ? c.json({ error: "Not found" }, 404) : c.json({ ok: true });
 });
 app.get("/i/:publicId", async (c) => {
@@ -391,7 +393,12 @@ app.get("/i/:publicId", async (c) => {
   if (!isOwner && c.req.method === "GET" && ua && !BOT_UA.test(ua)) {
     c.executionCtx.waitUntil(recordView(c.env, found.invoice).catch(() => undefined));
   }
-  return c.html(publicPage(found.ws, found.invoice, found.items, { ownerPreview: isOwner, msme: msmeInfo(c.env, found.ws, found.invoice) }));
+  return c.html(publicPage(found.ws, found.invoice, found.items, {
+    ownerPreview: isOwner,
+    msme: msmeInfo(c.env, found.ws, found.invoice),
+    phone: isPhoneUA(ua),
+    autoPay: c.req.query("pay") === "1", // arrived from the email's Pay button
+  }));
 });
 
 /* ---------- Errors ---------- */

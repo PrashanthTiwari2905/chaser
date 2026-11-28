@@ -316,16 +316,28 @@ export async function recordView(env: Env, inv: InvoiceRow): Promise<void> {
   ]);
 }
 
-export async function claimPaid(env: Env, publicId: string): Promise<"ok" | "not_found" | "closed"> {
+/** UTR / UPI transaction reference as typed by a client: letters and digits only, up to 35. */
+export function cleanRef(raw: unknown): string | null {
+  const s = typeof raw === "string" ? raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 35) : "";
+  return s.length >= 6 ? s : null;
+}
+
+export async function claimPaid(env: Env, publicId: string, rawRef?: unknown): Promise<"ok" | "not_found" | "closed"> {
   const found = await invoiceByPublicId(env, publicId);
   if (!found || found.invoice.status === "draft") return "not_found";
   const inv = found.invoice;
   if (inv.status !== "sent") return "closed";
+  const ref = cleanRef(rawRef);
   if (!inv.client_claimed_paid_at) {
     const now = nowISO();
     await env.DB.batch([
-      env.DB.prepare("UPDATE invoices SET client_claimed_paid_at = ?, updated_at = ? WHERE id = ? AND client_claimed_paid_at IS NULL").bind(now, now, inv.id),
-      eventStmt(env, inv.id, "claimed_paid", eventDetail("client", "Client says they have paid. Confirm to stop reminders.")),
+      env.DB.prepare("UPDATE invoices SET client_claimed_paid_at = ?, client_claim_ref = ?, claim_rejected_at = NULL, updated_at = ? WHERE id = ? AND client_claimed_paid_at IS NULL").bind(now, ref, now, inv.id),
+      eventStmt(env, inv.id, "claimed_paid", eventDetail("client", `Client says they have paid${ref ? ` (UPI reference ${ref})` : ""}. Check your bank, then confirm or mark not received.`)),
+    ]);
+  } else if (ref && !inv.client_claim_ref) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE invoices SET client_claim_ref = ? WHERE id = ? AND client_claim_ref IS NULL").bind(ref, inv.id),
+      eventStmt(env, inv.id, "claimed_paid", eventDetail("client", `Client added the UPI reference ${ref}`)),
     ]);
   }
   return "ok";

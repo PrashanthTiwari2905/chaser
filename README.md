@@ -14,19 +14,20 @@ Chaser is a payment-chasing service for freelancers and small businesses in Indi
 
 1. [Try it in 2 minutes](#try-it-in-2-minutes)
 2. [What Claude can and can't do](#what-claude-can-and-cant-do)
-3. [MSME protection: the law as a payment reminder](#msme-protection-the-law-as-a-payment-reminder)
-4. [Architecture](#architecture)
-5. [How it flows](#how-it-flows)
-6. [Data model](#data-model)
-7. [Email delivery](#email-delivery)
-8. [Sign-up and login](#sign-up-and-login)
-9. [Security and correctness](#security-and-correctness)
-10. [Project structure](#project-structure)
-11. [Run it locally](#run-it-locally)
-12. [Tests](#tests)
-13. [Deploy your own](#deploy-your-own)
-14. [Configuration reference](#configuration-reference)
-15. [Limits and known caveats](#limits-and-known-caveats)
+3. [Getting paid: phone or computer, and "I've paid"](#getting-paid-phone-or-computer-and-ive-paid)
+4. [MSME protection: the law as a payment reminder](#msme-protection-the-law-as-a-payment-reminder)
+5. [Architecture](#architecture)
+6. [How it flows](#how-it-flows)
+7. [Data model](#data-model)
+8. [Email delivery](#email-delivery)
+9. [Sign-up and login](#sign-up-and-login)
+10. [Security and correctness](#security-and-correctness)
+11. [Project structure](#project-structure)
+12. [Run it locally](#run-it-locally)
+13. [Tests](#tests)
+14. [Deploy your own](#deploy-your-own)
+15. [Configuration reference](#configuration-reference)
+16. [Limits and known caveats](#limits-and-known-caveats)
 
 ---
 
@@ -82,13 +83,22 @@ The demo never delivers email. To see real delivery:
 | `mark_paid` | Marks an invoice paid and cancels its pending reminders. Safe to repeat |
 | `send_invoice` | **Opt-in, off by default.** Emails a draft to its client once the owner has switched on "Let Claude send for me". Claude must pass the client email the user confirmed, and Chaser refuses if it doesn't match |
 | `send_reminder` | **Opt-in, off by default.** Sends the next reminder right away, under the same switch and check |
+| `payment_not_received` | **Opt-in, off by default.** When the client pressed "I've paid" but the money didn't arrive: clears the claim, keeps reminders going and politely asks the client for their UPI reference |
 | `update_settings` | Saves business details the owner tells Claude: business name, the name clients see, and the **default UPI id**. Never the login email or the MSME registration, which needs the owner's own declaration |
 
 **Human in the loop, by default.** Out of the box, Claude can draft, edit, read, mark paid and save business details, but **only a person pressing Send** can email a client, exactly as the spec requires. If you ask Claude to send, it gives you the review link. After you press Send once, every reminder goes out on its own schedule.
 
 **Beyond the spec, owner-controlled:**
-- **"Let Claude send for me"** (Settings, off by default). When the owner switches it on, `send_invoice` and `send_reminder` work. Claude is told to confirm the invoice, amount and client email first, the tools are marked destructive so Claude's app asks before running them, and Chaser checks the confirmed email against the invoice. Every send is recorded as "by Claude" in the history. Switched off, both tools refuse and explain how the user can send.
+- **"Let Claude send for me"** (Settings, off by default). When the owner switches it on, `send_invoice`, `send_reminder` and `payment_not_received` work. Claude is told to confirm the invoice, amount and client email first, the tools are marked destructive so Claude's app asks before running them, and Chaser checks the confirmed email against the invoice. Every send is recorded as "by Claude" in the history. Switched off, both tools refuse and explain how the user can send.
 - **`update_settings`** lets the owner say *"my UPI is riya@okhdfc"* instead of opening Settings. It never contacts anyone, and it can't change the login email or the MSME declaration.
+
+---
+
+## Getting paid: phone or computer, and "I've paid"
+
+- **The pay page adapts to the device.** On a computer it shows the UPI QR code to scan with a phone. On a phone it shows one big **"Pay ₹X with UPI app"** button that opens GPay, PhonePe, Paytm or any UPI app with the amount filled in, plus a "Show the QR code" link for paying from another phone. The email's **View & pay** button adds `?pay=1`, so on a phone the UPI app opens straight away. Detection uses the User-Agent and is refined in the browser by screen size and touch.
+- **"I've paid" with a UPI reference.** The client can add their UTR (transaction reference) when they press "I've paid", so the owner can match it in their bank statement.
+- **"Not received."** If the money isn't there, the owner presses **Not received**. Chaser clears the claim, keeps the reminders going, emails the client asking them to check and send the UTR, shows a note on the pay page, and records it in the history. The client can claim again.
 
 ---
 
@@ -370,7 +380,7 @@ erDiagram
 **Conventions:**
 - **Money:** whole **paise**, so there's no floating-point rounding; shown with `Intl` en-IN, for example ₹1,25,000.
 - **Dates:** calendar dates are **IST** `YYYY-MM-DD`; timestamps are ISO UTC.
-- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, `0003_login_codes.sql` adds email codes and `email_verified`, `0004_msme.sql` adds the MSME columns, `0005_msme_declaration.sql` adds the one-time setup and declaration record, `0006_claude_send.sql` adds the opt-in switch for Claude sending, and `0007_invoice_upi.sql` lets each invoice carry its own UPI id.
+- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, `0003_login_codes.sql` adds email codes and `email_verified`, `0004_msme.sql` adds the MSME columns, `0005_msme_declaration.sql` adds the one-time setup and declaration record, `0006_claude_send.sql` adds the opt-in switch for Claude sending, `0007_invoice_upi.sql` lets each invoice carry its own UPI id, and `0008_claim_review.sql` stores the client's UPI reference and "not received".
 
 ---
 
@@ -436,7 +446,7 @@ src/
   db.ts               D1 helpers, row types, random ids
   mcp/
     handler.ts        JSON-RPC 2.0 over Streamable HTTP, server instructions
-    tools.ts          The 8 tools: zod schemas to JSON Schema, text responses for Claude
+    tools.ts          The 9 tools: zod schemas to JSON Schema, text responses for Claude
   services/
     invoices.ts       Create, update, list, get, paid, cancel, status, view and claim tracking
     reminders.ts      Send invoice, send reminder now, hourly runner (atomic claims)
@@ -457,10 +467,10 @@ src/
     publicPage.ts     Client invoice and UPI pay page, SVG QR
     settings.ts       Business details, connector, email status
     legal.ts          Privacy policy and terms
-migrations/           0001 core, 0002 Google, 0003 login codes, 0004 MSME, 0005 MSME declaration, 0006 Claude sending switch, 0007 per-invoice UPI id
+migrations/           0001 core, 0002 Google, 0003 login codes, 0004 MSME, 0005 MSME declaration, 0006 Claude sending switch, 0007 per-invoice UPI id, 0008 claim review
 seed/demo.sql         Reviewer demo workspace (relative dates, safe to re-run)
 test/
-  e2e.mjs             228 end-to-end checks
+  e2e.mjs             245 end-to-end checks
   fakeD1.mjs          D1 on node:sqlite, Worker bundler, Node socket stand-in
   local-server.mjs    Runs the real Worker at localhost:8787
   fake-claude.mjs     Sends Claude's exact MCP calls to the local server
@@ -502,12 +512,12 @@ Links in emails sent from your laptop point to `localhost`, so they only open on
 ## Tests
 
 ```bash
-npm test        # 228 checks, about 5 seconds, no network
+npm test        # 245 checks, about 5 seconds, no network
 ```
 
 The suite bundles the real Worker with esbuild and runs it in Node against an in-memory D1. It stands in fake Google (OAuth, Gmail API, revoke) and a fake SMTP server, so every flow runs end to end without real credentials. It covers:
 
-- **MCP:** protocol handshake, all 8 tools (the 2 send tools refuse unless the owner opts in), input errors Claude can act on
+- **MCP:** protocol handshake, all 9 tools (the 3 that email clients refuse unless the owner opts in), input errors Claude can act on
 - **Invoices:** totals in paise, due-date rescheduling, change log only for real changes
 - **Sending:** atomic send and reminder claims, the cron, skipping past reminders, view counting (owner and bots excluded), "I've paid" then mark paid
 - **Google:** state CSRF, ID token checks, encrypted tokens, revoked access, accounts that can't be linked twice
@@ -529,7 +539,7 @@ npm run db:migrate                          # 0001 core schema
 npm run db:migrate:google                   # 0002 Google + Gmail columns
 npm run db:migrate:codes                    # 0003 email login codes
 npm run db:migrate:msme                     # 0004 + 0005 MSME protection and declaration (run before the seed)
-npm run db:migrate:send                     # 0006 opt-in "Let Claude send for me", 0007 per-invoice UPI id
+npm run db:migrate:send                     # 0006 opt-in "Let Claude send for me", 0007 per-invoice UPI id, 0008 claim review, 0008 claim review
 npm run db:seed                             # reviewer demo workspace
 # set APP_URL (and the other [vars]) in wrangler.toml
 npx wrangler secret put SMTP_PASS           # Gmail app password (real email)

@@ -26,6 +26,8 @@ export interface InvoiceRow {
   client_claimed_paid_at: string | null;
   /** UPI id for this invoice only; null = the workspace default. */
   upi_id?: string | null;
+  client_claim_ref?: string | null;
+  claim_rejected_at?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -48,6 +48,7 @@ sqlite.exec(readFileSync(path.join(root, "migrations/0004_msme.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0005_msme_declaration.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0006_claude_send.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0007_invoice_upi.sql"), "utf8"));
+sqlite.exec(readFileSync(path.join(root, "migrations/0008_claim_review.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "seed/demo.sql"), "utf8"));
 
 const env = { DB, APP_URL: "https://chaser.test.workers.dev", EMAIL_FROM: "Chaser <onboarding@resend.dev>" };
@@ -94,7 +95,7 @@ const notif = await req("POST", MCP, { body: { jsonrpc: "2.0", method: "notifica
 check("notification returns 202 empty", notif.status === 202 && notif.text === "");
 const list = await rpc("tools/list");
 const tools = list.json?.result?.tools ?? [];
-check("tools/list returns 8 tools; the two send tools are marked destructive", tools.length === 8 && tools.filter((t) => t.annotations.destructiveHint === true).map((t) => t.name).join() === "send_invoice,send_reminder", tools.map((t) => t.name));
+check("tools/list returns 9 tools; the three that email clients are marked destructive", tools.length === 9 && tools.filter((t) => t.annotations.destructiveHint === true).map((t) => t.name).join() === "send_invoice,send_reminder,payment_not_received", tools.map((t) => t.name));
 check("tool schemas are clean objects", tools.every((t) => t.inputSchema.type === "object" && !t.inputSchema.$schema));
 check("read-only hints set", tools.find((t) => t.name === "list_invoices").annotations.readOnlyHint === true);
 check("ping returns {}", JSON.stringify((await rpc("ping")).json?.result) === "{}");
@@ -489,6 +490,8 @@ check("envelope: from Chaser's Gmail to the client", sm.from === "<chaser.app@gm
 check("headers: 'Name via Chaser', Reply-To the business owner", /^From: "Mehta Studio via Chaser" <chaser\.app@gmail\.com>\r$/m.test(sm.data) && /^Reply-To: mehta@studio\.in\r$/m.test(sm.data) && /^To: client@gmail\.com\r$/m.test(sm.data) && /^Date: /m.test(sm.data));
 const sbody = Buffer.from([...sm.data.matchAll(/text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/g)][0][1].replace(/\r\n/g, ""), "base64").toString("utf8");
 check("body has the amount and the pay link", sbody.includes("₹9,000") && sbody.includes(`${BASE}/i/`));
+const shtml = Buffer.from([...sm.data.matchAll(/text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/g)][0][1].replace(/\r\n/g, ""), "base64").toString("utf8");
+check("the email's Pay button adds ?pay=1 (phones open the UPI app)", /href="[^"]*\/i\/[A-Za-z0-9]+\?pay=1"[^>]*>View &amp; pay invoice/.test(shtml));
 check("multi-line SMTP replies handled (EHLO had 3 lines)", smtpBox.length >= 1);
 const smk2 = await req("POST", `/mcp/${sTok}`, { e: senv, body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_invoice", arguments: {
   client_name: "Nobody", client_email: "reject@gmail.com", title: "X", items: [{ description: "x", unit_price: 10 }], due_in_days: 7 } } } });
@@ -716,6 +719,55 @@ console.log("\nUPI id per invoice (default from Settings)");
   check("invoice page has a UPI field showing the default", ed.text.includes("UPI id for this invoice") && ed.text.includes('"defaultUpi":"raoco@okhdfc"') && scriptsParse(ed.text) === true);
   const save = await req("POST", `/api/invoices/${na}`, { cookie: T, body: { upi_id: "raoco.alt@ybl" } });
   check("owner can set it from the invoice page", save.json?.ok !== false && inv(na).upi_id === "raoco.alt@ybl", save.text);
+}
+
+console.log("\n\"I've paid\" claims: UPI reference, and \"Not received\"");
+{
+  const T = "ClaimReviewToken0000000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES ('Tara Studio', 'tara@studio.in', ?, 'Tara Studio', 'tara@okhdfc', ?)").run(T, new Date().toISOString());
+  const wsId = sqlite.prepare("SELECT id FROM workspaces WHERE token = ?").get(T).id;
+  const mc = async (name, args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json.result;
+  const c = await mc("create_invoice", { client_name: "Vela", client_email: "ap@vela.in", title: "Brochure", items: [{ description: "Design", unit_price: 12000 }], due_in_days: 10,
+    reminders: [{ days_from_due: 2, tone: "polite", subject: "s", body: "b {{pay_link}}" }, { days_from_due: 9, tone: "firm", subject: "s2", body: "b2" }] });
+  const num = c.content[0].text.match(/INV-\d{4}/)[0];
+  const inv = () => sqlite.prepare("SELECT * FROM invoices WHERE number = ? AND workspace_id = ?").get(num, wsId);
+  await req("POST", `/api/invoices/${num}/send`, { cookie: T, body: {} });
+  const sentMail = JSON.parse(sqlite.prepare("SELECT detail FROM events WHERE type = 'sent' AND invoice_id = ?").get(inv().id).detail).email;
+  const PHONE = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
+  const DESK = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+  const pay = (ua, q = "") => req("GET", `/i/${inv().public_id}${q}`, { headers: { "user-agent": ua } });
+
+  const d = await pay(DESK);
+  check("computer: QR to scan, no 'open app' button shown", d.text.includes('class="slip noprint pay-desk') && d.text.includes("scan this code") && scriptsParse(d.text) === true);
+  const ph = await pay(PHONE);
+  check("phone: big 'Pay with UPI app' button, QR hidden unless asked", ph.text.includes('class="slip noprint pay-phone') && ph.text.includes("Pay ₹12,000 with UPI app") && ph.text.includes("Show the QR code") && ph.text.includes("if(false&&box"));
+  check("phone from the email's Pay button: opens the UPI app straight away", (await pay(PHONE, "?pay=1")).text.includes("if(true&&box"));
+  check("computer from the email: no auto-open", (await pay(DESK, "?pay=1")).text.includes("if(false&&box"));
+
+  check("'Not received' with no claim is refused", (await req("POST", `/api/invoices/${num}/not-received`, { cookie: T, body: {} })).status === 400);
+  await req("POST", `/api/public/${inv().public_id}/claimed`, { body: { ref: " 4123 5678 9012 " } });
+  check("client claims paid with a UPI reference: stored tidy", !!inv().client_claimed_paid_at && inv().client_claim_ref === "412356789012");
+  const ed = await req("GET", `/app/invoices/${num}`, { cookie: T });
+  check("owner sees the reference and a 'Not received' button", ed.text.includes('"claimRef":"412356789012"') && ed.text.includes("data-act=\"notrec\"") && scriptsParse(ed.text) === true);
+  const g = await mc("get_invoice", { invoice_number: num });
+  check("Claude sees the claim and its UPI reference", g.content[0].text.includes("UPI reference 412356789012"));
+
+  const nr = await req("POST", `/api/invoices/${num}/not-received`, { cookie: T, body: {} });
+  const rej = sqlite.prepare("SELECT detail FROM events WHERE type = 'claim_rejected' AND invoice_id = ?").get(inv().id);
+  const rejMail = JSON.parse(rej.detail).email;
+  check("'Not received': claim cleared, recorded, client emailed", nr.json?.emailed === true && !inv().client_claimed_paid_at && !!inv().claim_rejected_at && rejMail.to === "ap@vela.in" && rejMail.subject.includes("hasn't arrived yet") && rejMail.text.includes("UTR"), nr.text);
+  check("reminders keep going", sqlite.prepare("SELECT COUNT(*) AS n FROM reminders WHERE invoice_id = ? AND status = 'pending'").get(inv().id).n === 2 && inv().status === "sent");
+  check("pay page tells the client it hasn't arrived", (await pay(DESK)).text.includes("Tara Studio hasn't received your payment yet"));
+  check("owner page shows it was marked not received", (await req("GET", `/app/invoices/${num}`, { cookie: T })).text.includes('"claimRejectedAt":"'));
+  await req("POST", `/api/public/${inv().public_id}/claimed`, { body: { ref: "SBIN99887766" } });
+  check("client can claim again; the 'not received' note clears", !!inv().client_claimed_paid_at && inv().claim_rejected_at === null && inv().client_claim_ref === "SBIN99887766");
+  check("too-short reference is ignored, claim still recorded", (await (async () => { await req("POST", `/api/invoices/${num}/not-received`, { cookie: T, body: {} }); await req("POST", `/api/public/${inv().public_id}/claimed`, { body: { ref: "12" } }); return inv().client_claim_ref === null && !!inv().client_claimed_paid_at; })()));
+
+  const off = await mc("payment_not_received", { invoice_number: num, confirm_client_email: "ap@vela.in" });
+  check("Claude's payment_not_received is off unless the owner opted in", off.isError === true && !!inv().client_claimed_paid_at);
+  await req("POST", "/api/settings/claude-send", { cookie: T, body: { enabled: true } });
+  const on = await mc("payment_not_received", { invoice_number: num, confirm_client_email: "ap@vela.in" });
+  check("opted in: Claude can mark it not received", !on.isError && !inv().client_claimed_paid_at && on.content[0].text.includes("not received"), on.content[0].text);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

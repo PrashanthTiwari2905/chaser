@@ -2,6 +2,7 @@
 import { z } from "zod";
 import type { Env, Workspace } from "../env";
 import { TOOLS, toolList, type ToolCtx } from "./tools";
+import { setupDone } from "../services/msme";
 import { UserError } from "../services/invoices";
 import { formatZodError, cleanEmails } from "../services/schemas";
 
@@ -21,7 +22,10 @@ export const SERVER_INSTRUCTIONS =
   "reminder sequence yourself: 3 reminders is ideal, with the tone escalating (friendly before or at due date, polite shortly after, firm later, final last). " +
   "Write each reminder as a complete, ready-to-send email body in the user's voice. You may use the placeholders {{client_name}}, {{amount}}, " +
   "{{due_date}}, {{invoice_number}} and {{pay_link}}. Use amounts in major units (rupees, not paise). If the user has not given a client name, " +
-  "amount or due date, ask before creating. After creating, tell the user the review link and that they must press Send in the dashboard.";
+  "amount or due date, ask before creating. After creating, tell the user the review link and that they must press Send in the dashboard. " +
+  "If the user asks you to send an invoice or a reminder, explain that only they can send, give them the review link, and tell them that once they " +
+  "press Send, the reminders go out automatically on schedule (there is also a \"Send next reminder now\" button). When the user tells you their UPI id " +
+  "or business name, save it with update_settings. An MSME (Udyam) registration needs the owner's own declaration, so send them to Settings for that.";
 
 type RpcId = string | number | null;
 interface RpcMessage {
@@ -99,6 +103,13 @@ async function callTool(ctx: ToolCtx, params: Record<string, any> | undefined) {
   const name = params?.name;
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return toolError(`Unknown tool "${String(name).slice(0, 60)}". Available: ${TOOLS.map((t) => t.name).join(", ")}.`);
+  // One-time setup (the MSME question and declaration) must be done by the owner in the browser first.
+  if (!setupDone(ctx.ws)) {
+    return toolError(
+      `Chaser isn't ready yet: the owner must first answer a one-time question (is the business a registered MSME?) and sign a short declaration at ${ctx.base}/app/setup. ` +
+        "It takes under a minute and can't be done through Claude. Ask the user to open that link, then try again.",
+    );
+  }
   const parsed = tool.schema.safeParse(cleanEmails(params?.arguments ?? {}));
   if (!parsed.success) return toolError(`Invalid input for ${tool.name}: ${formatZodError(parsed.error as z.ZodError)}. Fix these fields and call again.`);
   try {

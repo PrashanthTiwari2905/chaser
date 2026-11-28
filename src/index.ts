@@ -4,7 +4,9 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { appUrl, DEMO_TOKEN, type Env, type Workspace } from "./env";
 import { workspaceByToken, randomId, run, one } from "./db";
 import { nowISO } from "./services/dates";
-import { UpdateInvoiceSchema, SettingsSchema, NewWorkspaceSchema, formatZodError, formatForPeople, cleanEmails } from "./services/schemas";
+import { normalizeUdyam, bankRate, msmeInfo, setupDone, declarationText, notRegisteredText } from "./services/msme";
+import { setupPage } from "./web/setup";
+import { UpdateInvoiceSchema, SettingsSchema, MsmeSettingsSchema, NewWorkspaceSchema, formatZodError, formatForPeople, cleanEmails } from "./services/schemas";
 import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
 import { sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
 import { isSimulated } from "./services/email";
@@ -148,6 +150,15 @@ app.get("/auth/google/callback", async (c) => {
   } else {
     ws = await one<Workspace>(c.env.DB, "SELECT * FROM workspaces WHERE google_sub = ?", id.sub);
     if (!ws) {
+      // Signed up with an email code before? Google has verified this address too, so open that same workspace
+      // (and keep its connector link) instead of making a second one. Unverified, key-created workspaces are never matched.
+      const byEmail = await one<Workspace>(c.env.DB, "SELECT * FROM workspaces WHERE lower(email) = ? AND email_verified = 1 AND google_sub IS NULL ORDER BY id LIMIT 1", id.email);
+      if (byEmail) {
+        await run(c.env.DB, "UPDATE workspaces SET google_sub = ? WHERE id = ? AND google_sub IS NULL", id.sub, byEmail.id);
+        ws = { ...byEmail, google_sub: id.sub };
+      }
+    }
+    if (!ws) {
       isNew = true;
       const token = randomId(32);
       await run(
@@ -217,6 +228,11 @@ const auth = async (c: C, next: () => Promise<void>) => {
     return c.json({ error: "Send JSON" }, 415);
   }
   c.set("ws", ws);
+  // One-time MSME setup: nothing else opens until the owner has answered and declared.
+  const p = c.req.path;
+  if (!setupDone(ws) && p !== "/app/setup" && p !== "/api/setup") {
+    return isApi ? c.json({ error: "Finish the one-time setup first.", setup: "/app/setup" }, 403) : c.redirect("/app/setup", 303);
+  }
   await next();
 };
 app.use("/app", auth);
@@ -249,7 +265,12 @@ app.get("/app", async (c) => {
   const ws = c.get("ws");
   const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
   const emailHint = googleConfigured(c.env) && ws.token !== DEMO_TOKEN && isSimulated(c.env, ws);
-  return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats, emailHint));
+  return c.html(dashboardPage(ws, mcpUrl(c, ws), rows, stats, emailHint, (r) => msmeInfo(c.env, ws, r)));
+});
+app.get("/app/setup", (c) => {
+  const ws = c.get("ws");
+  if (setupDone(ws)) return c.redirect("/app", 303); // answered once; changes happen in Settings
+  return c.html(setupPage(ws));
 });
 app.get("/app/settings", (c) => {
   const ws = c.get("ws");
@@ -259,6 +280,7 @@ app.get("/app/settings", (c) => {
     demo: ws.token === DEMO_TOKEN,
     smtp: smtpConfigured(c.env) ? c.env.SMTP_USER! : null,
     notice: c.req.query("gmail") ?? null,
+    bankRate: bankRate(c.env),
   }));
 });
 app.get("/app/invoices/:number", async (c) => {
@@ -266,14 +288,14 @@ app.get("/app/invoices/:number", async (c) => {
   const d = await getInvoice(c.env, ws, c.req.param("number"));
   if (!d) return c.html(errorPage(404, "Invoice not found", "It may have been created in a different workspace."), 404);
   if (d.invoice.number !== c.req.param("number")) return c.redirect(`/app/invoices/${d.invoice.number}`, 302);
-  return c.html(editorPage(ws, d, payLink(base(c), d.invoice), isSimulated(c.env, ws)));
+  return c.html(editorPage(ws, d, payLink(base(c), d.invoice), isSimulated(c.env, ws), msmeInfo(c.env, ws, d.invoice)));
 });
 
 /* ---------- Dashboard API (JSON) ---------- */
 app.get("/api/invoices", async (c) => {
   const ws = c.get("ws");
   const [rows, stats] = await Promise.all([listInvoices(c.env, ws), workspaceStats(c.env, ws)]);
-  return c.json({ invoices: rowsForClient(rows), stats: statsForClient(stats) });
+  return c.json({ invoices: rowsForClient(rows, (r) => msmeInfo(c.env, ws, r)), stats: statsForClient(stats) });
 });
 app.post("/api/invoices/:number", (c) =>
   api(c, async () => {
@@ -293,8 +315,50 @@ app.post("/api/settings", (c) =>
     const parsed = SettingsSchema.safeParse(cleanEmails(await jsonBody(c)));
     if (!parsed.success) throw new UserError(formatForPeople(parsed.error));
     const s = parsed.data;
-    await run(c.env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, email = ?, upi_id = ? WHERE id = ?", s.name, s.sender_name, s.email, s.upi_id || null, c.get("ws").id);
+    // A new email isn't proven yet, so email-code login stops opening this workspace until it is (Google sign-in still works).
+    await run(c.env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, email_verified = CASE WHEN lower(email) = lower(?) THEN email_verified ELSE 0 END, email = ?, upi_id = ? WHERE id = ?",
+      s.name, s.sender_name, s.email, s.email, s.upi_id || null, c.get("ws").id);
     return {};
+  }),
+);
+
+/** Save a Udyam registration (or "not registered") with its declaration. Used by the setup page and Settings. */
+async function saveMsme(c: C, body: Record<string, unknown>, registered: boolean) {
+  const ws = c.get("ws");
+  const now = nowISO();
+  if (!registered) {
+    if (body.declare !== true) throw new UserError("Tick the declaration to continue.");
+    await run(c.env.DB, "UPDATE workspaces SET msme_udyam = NULL, msme_size = NULL, msme_activity = NULL, msme_answered_at = ?, msme_declared_at = ?, msme_declaration = ? WHERE id = ?",
+      now, now, notRegisteredText(ws.name), ws.id);
+    return { covered: false, udyam: "" };
+  }
+  if (typeof body.msme_udyam === "string") body.msme_udyam = normalizeUdyam(body.msme_udyam);
+  const parsed = MsmeSettingsSchema.safeParse(body);
+  if (!parsed.success) throw new UserError(formatForPeople(parsed.error));
+  const m = parsed.data;
+  if (!m.msme_udyam) throw new UserError("Enter your Udyam registration number.");
+  const same = ws.msme_declared_at && ws.msme_udyam === m.msme_udyam && ws.msme_size === m.msme_size && ws.msme_activity === m.msme_activity;
+  if (!same && body.declare !== true) throw new UserError("Tick the declaration to confirm these Udyam details are your business's.");
+  if (!same) {
+    await run(c.env.DB, "UPDATE workspaces SET msme_udyam = ?, msme_size = ?, msme_activity = ?, msme_answered_at = COALESCE(msme_answered_at, ?), msme_declared_at = ?, msme_declaration = ? WHERE id = ?",
+      m.msme_udyam, m.msme_size, m.msme_activity, now, now, declarationText(ws.name, m.msme_udyam, m.msme_size, m.msme_activity), ws.id);
+  }
+  return { covered: m.msme_activity !== "trading", udyam: m.msme_udyam };
+}
+
+app.post("/api/setup", (c) =>
+  api(c, async () => {
+    if (setupDone(c.get("ws"))) return { next: "/app" };
+    const body = await jsonBody(c);
+    await saveMsme(c, body, body.registered === true);
+    return { next: "/app?welcome=1" };
+  }),
+);
+app.post("/api/settings/msme", (c) =>
+  api(c, async () => {
+    const body = await jsonBody(c);
+    const off = typeof body.msme_udyam === "string" && !body.msme_udyam.trim();
+    return saveMsme(c, body, !off);
   }),
 );
 
@@ -313,7 +377,7 @@ app.get("/i/:publicId", async (c) => {
   if (!isOwner && c.req.method === "GET" && ua && !BOT_UA.test(ua)) {
     c.executionCtx.waitUntil(recordView(c.env, found.invoice).catch(() => undefined));
   }
-  return c.html(publicPage(found.ws, found.invoice, found.items, { ownerPreview: isOwner }));
+  return c.html(publicPage(found.ws, found.invoice, found.items, { ownerPreview: isOwner, msme: msmeInfo(c.env, found.ws, found.invoice) }));
 });
 
 /* ---------- Errors ---------- */

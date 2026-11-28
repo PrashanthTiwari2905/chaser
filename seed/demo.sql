@@ -10,6 +10,12 @@ DELETE FROM workspaces WHERE token = 'demo-chaser-reviewer-2026-key-0001';
 INSERT INTO workspaces (name, email, token, sender_name, upi_id, next_invoice_seq, created_at)
 VALUES ('Riya Sharma Design', 'riya@example.com', 'demo-chaser-reviewer-2026-key-0001', 'Riya Sharma Design', 'chaser-demo@upi', 4,
         strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-40 days'));
+-- Registered micro enterprise (needs migration 0004), so reviewers see MSME protection on the pay pages.
+-- Needs migrations 0004 and 0005. The one-time setup is already answered, with the declaration on record.
+UPDATE workspaces SET msme_udyam = 'UDYAM-KA-00-0000001', msme_size = 'micro', msme_activity = 'services',
+  msme_answered_at = created_at, msme_declared_at = created_at,
+  msme_declaration = 'I, the owner of Riya Sharma Design, declare that Udyam registration number UDYAM-KA-00-0000001 belongs to this business, that it is a micro enterprise in services, and that these details are true. I understand that Chaser shows this number and the related payment rules to my clients, that Chaser does not verify it, and that I am responsible for it.'
+WHERE token = 'demo-chaser-reviewer-2026-key-0001';
 
 -- INV-0001: paid
 INSERT INTO invoices (workspace_id, number, public_id, client_name, client_email, title, notes, issue_date, due_date, status, total_paise,
@@ -25,7 +31,7 @@ FROM workspaces WHERE token = 'demo-chaser-reviewer-2026-key-0001';
 INSERT INTO invoices (workspace_id, number, public_id, client_name, client_email, title, notes, issue_date, due_date, status, total_paise,
   view_count, first_viewed_at, sent_at, created_at, updated_at)
 SELECT id, 'INV-0002', 'DemoBluefin0002', 'Bluefin Labs', 'finance@bluefin.example', 'Website redesign, phase 1',
-  'Late payments beyond 30 days attract 1.5% monthly interest.',
+  'Payment by UPI or bank transfer. GSTIN 29ABCDE1234F1Z5.',
   date('now', '+330 minutes', '-21 days'), date('now', '+330 minutes', '-6 days'), 'sent', 12500000,
   3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-20 days'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-21 days'),
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-21 days'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days')

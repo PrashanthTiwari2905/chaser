@@ -5,6 +5,19 @@ import { toRupees, formatINR } from "../services/money";
 import { fmtDate, fmtDateTime, todayIST } from "../services/dates";
 import { page, escape, jsonForScript } from "./layout";
 import { EDITOR_SCRIPT } from "./editorScript";
+import type { MsmeInfo } from "../services/msme";
+
+/** What the side panel shows about the legal pay-by date. */
+function msmeForClient(m: MsmeInfo | null, status: string) {
+  if (!m) return null;
+  const paid = status === "paid";
+  const when = m.late ? `${m.daysLate} day${m.daysLate === 1 ? "" : "s"}` : m.daysLeft === 0 ? "Today" : `${m.daysLeft} day${m.daysLeft === 1 ? "" : "s"}`;
+  const note = paid
+    ? m.late ? `Paid ${m.daysLate} day${m.daysLate === 1 ? "" : "s"} after the legal date. Interest for the delay under Section 16 of the MSMED Act: about ${formatINR(m.interestPaise)}. You can ask the client for it.` : "Paid within the legal limit."
+    : m.late ? `Shown to the client on the pay page and in every reminder: interest at ${m.annualRate}% a year, compounded monthly (MSMED Act, Section 16).`
+    : "Shown on the pay page and in every email. If the client pays later, they lose this year's tax deduction on your invoice (Section 43B(h)) and interest starts.";
+  return { deadline: fmtDate(m.deadline), late: m.late, paid, when, interest: formatINR(m.interestPaise), capped: m.capped && !paid, note };
+}
 
 interface EventView {
   type: string;
@@ -26,7 +39,7 @@ function eventsForClient(d: InvoiceDetail): EventView[] {
   });
 }
 
-export function editorState(d: InvoiceDetail, publicUrl: string, simulatedEmail: boolean) {
+export function editorState(d: InvoiceDetail, publicUrl: string, simulatedEmail: boolean, msme: MsmeInfo | null = null, msmeNudge = false) {
   const inv = d.invoice;
   const createdBy = d.events.find((e) => e.type === "created")?.detail?.includes('"claude"') ? "claude" : "you";
   return {
@@ -64,6 +77,8 @@ export function editorState(d: InvoiceDetail, publicUrl: string, simulatedEmail:
     claimedAt: inv.status === "sent" ? fmtDateTime(inv.client_claimed_paid_at) : "",
     today: todayIST(),
     simulatedEmail,
+    msme: msmeForClient(msme, inv.status),
+    msmeNudge,
   };
 }
 
@@ -119,8 +134,8 @@ const STYLE = `<style>
 @media print{.topbar,.side,.savebar{display:none!important}}
 </style>`;
 
-export function editorPage(ws: Workspace, d: InvoiceDetail, publicUrl: string, simulatedEmail: boolean): string {
-  const state = editorState(d, publicUrl, simulatedEmail);
+export function editorPage(ws: Workspace, d: InvoiceDetail, publicUrl: string, simulatedEmail: boolean, msme: MsmeInfo | null = null): string {
+  const state = editorState(d, publicUrl, simulatedEmail, msme, !ws.msme_udyam);
   const body = `
 <a class="back" href="/app">← All invoices</a>
 <div class="ed-head"><div><p class="label">${escape(d.invoice.number)}</p><h1 style="margin-top:8px">${escape(d.invoice.client_name)}</h1>

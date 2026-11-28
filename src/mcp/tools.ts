@@ -6,11 +6,14 @@ import {
   UpdateInvoiceSchema,
   ListInvoicesSchema,
   InvoiceNumberSchema,
+  UpdateSettingsSchema,
 } from "../services/schemas";
+import { one, run } from "../db";
 import { createInvoice, updateInvoice, listInvoices, getInvoice, markPaid, UserError, type InvoiceDetail } from "../services/invoices";
 import { formatINR } from "../services/money";
 import { fmtDate, fmtDateTime, offsetLabel, relativeDay, todayIST, daysBetween } from "../services/dates";
 import { payLink } from "../services/reminders";
+import { msmeInfo, msmeSummary, msmeProtected } from "../services/msme";
 
 export interface ToolCtx {
   env: Env;
@@ -35,15 +38,17 @@ function dueWords(due: string): string {
   return n > 0 ? `due in ${n} day${n === 1 ? "" : "s"}` : `${-n} day${n === -1 ? "" : "s"} overdue`;
 }
 
-function describe(d: InvoiceDetail, base: string, full: boolean): string {
+function describe(d: InvoiceDetail, base: string, full: boolean, ctx?: ToolCtx): string {
   const inv = d.invoice;
   const L: string[] = [];
+  const m = ctx ? msmeInfo(ctx.env, ctx.ws, inv) : null;
   L.push(`${inv.number} · ${inv.client_name}${inv.client_email ? ` <${inv.client_email}>` : " (no client email yet)"}`);
   L.push(`Title: ${inv.title}`);
   L.push(`Status: ${d.status.toUpperCase()}${inv.client_claimed_paid_at && inv.status === "sent" ? " (client says they have paid, awaiting your confirmation)" : ""}`);
   L.push(`Total: ${formatINR(inv.total_paise)} · Issued ${fmtDate(inv.issue_date)} · Due ${fmtDate(inv.due_date)}${inv.status === "sent" ? ` (${dueWords(inv.due_date)})` : ""}`);
   if (inv.sent_at) L.push(`Sent: ${fmtDateTime(inv.sent_at)}`);
   if (inv.paid_at) L.push(`Paid: ${fmtDateTime(inv.paid_at)}`);
+  if (m) L.push(`MSME (${m.udyam}): ${msmeSummary(m, inv.status)}`);
   L.push(inv.view_count > 0 ? `Viewed by client: ${inv.view_count} time(s), first on ${fmtDateTime(inv.first_viewed_at)}` : "Viewed by client: not yet");
   if (full) {
     L.push("", "Line items:");
@@ -74,6 +79,20 @@ function describe(d: InvoiceDetail, base: string, full: boolean): string {
   return L.join("\n");
 }
 
+function settingsText(ws: Workspace, base: string): string {
+  const msme = msmeProtected(ws)
+    ? `on (${ws.msme_udyam}, ${ws.msme_size}, ${ws.msme_activity}): invoices show the legal pay-by date`
+    : ws.msme_udyam ? `saved (${ws.msme_udyam}) but not shown to clients: traders aren't covered by the MSME payment rules` : "off (not registered). The owner can add a Udyam number, with a declaration, in Settings";
+  return [
+    `Business name: ${ws.name}`,
+    `Name clients see: ${ws.sender_name}`,
+    `Email (replies and login, change it in Settings): ${ws.email}`,
+    `UPI id: ${ws.upi_id ?? "not set: pay pages have no QR code"}`,
+    `MSME protection: ${msme}`,
+    `Settings page: ${base}/app/settings`,
+  ].join("\n");
+}
+
 const DRAFT_NOTE =
   "This is a DRAFT. Nothing has been emailed. Tell the user to open the review link, check it, and press \"Send invoice\" in Chaser. You cannot send it yourself.";
 
@@ -87,9 +106,11 @@ export const TOOLS: Tool[] = [
       "Nothing is emailed: the user must review and press Send in the Chaser dashboard. Returns the invoice number, schedule and review link.",
     schema: CreateInvoiceSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    async run({ env, ws, base }, args) {
+    async run(ctx, args) {
+      const { env, ws, base } = ctx;
       const d = await createInvoice(env, ws, args, "claude");
-      return `Created draft invoice ${d.invoice.number}.\n\n${describe(d, base, false)}\n\n${DRAFT_NOTE}`;
+      const upi = ws.upi_id ? "" : "\n\nThe user has no UPI id saved, so the pay page has no QR code. Ask for their UPI id and save it with update_settings.";
+      return `Created draft invoice ${d.invoice.number}.\n\n${describe(d, base, false, ctx)}\n\n${DRAFT_NOTE}${upi}`;
     },
   },
   {
@@ -100,10 +121,11 @@ export const TOOLS: Tool[] = [
       "Changing the due date reschedules pending reminders. Paid or cancelled invoices cannot be edited. Does not send anything.",
     schema: UpdateInvoiceSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async run({ env, ws, base }, args) {
+    async run(ctx, args) {
+      const { env, ws, base } = ctx;
       const { detail, changed } = await updateInvoice(env, ws, args, "claude");
       const head = changed.length ? `Updated ${detail.invoice.number}: ${changed.join(", ")}.` : `No changes were needed for ${detail.invoice.number}.`;
-      return `${head}\n\n${describe(detail, base, true)}${detail.status === "draft" ? `\n\n${DRAFT_NOTE}` : ""}`;
+      return `${head}\n\n${describe(detail, base, true, ctx)}${detail.status === "draft" ? `\n\n${DRAFT_NOTE}` : ""}`;
     },
   },
   {
@@ -111,7 +133,8 @@ export const TOOLS: Tool[] = [
     title: "List invoices",
     description:
       "List the user's invoices, newest first, as a compact table (number, client, total, due date, status). " +
-      "Filter by status (draft, sent, viewed, overdue, paid, cancelled) and/or a client name substring. Use for questions like \"who owes me money?\".",
+      "Filter by status (draft, sent, viewed, overdue, paid, cancelled) and/or a client name substring. Use for questions like \"who owes me money?\". " +
+      "If the user is a registered MSME, each unpaid invoice also shows its legal pay-by date (or the statutory interest once passed), which answers \"which clients lose their tax deduction this week?\".",
     schema: ListInvoicesSchema,
     annotations: { readOnlyHint: true, openWorldHint: false },
     async run({ env, ws, base }, args) {
@@ -123,10 +146,15 @@ export const TOOLS: Tool[] = [
       }
       const lines = rows.map((r) => {
         const flag = r.status === "sent" && r.client_claimed_paid_at ? " (client says paid)" : "";
-        return `${r.number} | ${r.client_name} | ${formatINR(r.total_paise)} | due ${fmtDate(r.due_date)} | ${r.display_status}${flag} | reminders ${r.reminders_sent}/${r.reminders_total}`;
+        const m = r.status === "sent" ? msmeInfo(env, ws, r) : null;
+        const legal = m ? ` | ${m.late ? `${m.daysLate}d past legal date ${fmtDate(m.deadline)}, ~${formatINR(m.interestPaise)} interest` : `legal pay-by ${fmtDate(m.deadline)} (${m.daysLeft === 0 ? "today" : `in ${m.daysLeft}d`})`}` : "";
+        return `${r.number} | ${r.client_name} | ${formatINR(r.total_paise)} | due ${fmtDate(r.due_date)} | ${r.display_status}${flag} | reminders ${r.reminders_sent}/${r.reminders_total}${legal}`;
       });
+      const legalNote = msmeProtected(ws)
+        ? "\n\nThe user is a registered MSME. 'legal pay-by' is the MSMED Act deadline (due date, max 45 days from the invoice date): a client who pays after it loses that year's tax deduction under Section 43B(h) and owes compound interest at 3x the RBI bank rate."
+        : "";
       const owed = rows.filter((r) => r.status === "sent").reduce((s, r) => s + r.total_paise, 0);
-      return `number | client | total | due | status | reminders sent\n${lines.join("\n")}\n\n${rows.length} invoice(s) shown. Unpaid sent total in this list: ${formatINR(owed)}. Dashboard: ${base}/app`;
+      return `number | client | total | due | status | reminders sent${legalNote ? " | legal (MSME)" : ""}\n${lines.join("\n")}\n\n${rows.length} invoice(s) shown. Unpaid sent total in this list: ${formatINR(owed)}. Dashboard: ${base}/app${legalNote}`;
     },
   },
   {
@@ -134,13 +162,14 @@ export const TOOLS: Tool[] = [
     title: "Get invoice details",
     description:
       "Full detail for one invoice by invoice_number: line items, status, whether and when the client viewed it, reminder schedule and what has been sent, and recent activity. " +
-      "Use for \"has Acme paid?\" or \"when did they open it?\". Call list_invoices first if you do not know the number.",
+      "Use for \"has Acme paid?\" or \"when did they open it?\". For MSME users it also gives the legal pay-by date and any statutory interest. Call list_invoices first if you do not know the number.",
     schema: InvoiceNumberSchema,
     annotations: { readOnlyHint: true, openWorldHint: false },
-    async run({ env, ws, base }, args) {
+    async run(ctx, args) {
+      const { env, ws, base } = ctx;
       const d = await getInvoice(env, ws, args.invoice_number, 10);
       if (!d) throw new UserError(`Invoice ${args.invoice_number} not found. Call list_invoices to see valid numbers.`);
-      return describe(d, base, true);
+      return describe(d, base, true, ctx);
     },
   },
   {
@@ -156,6 +185,29 @@ export const TOOLS: Tool[] = [
       return already
         ? `${detail.invoice.number} was already marked paid (${fmtDateTime(detail.invoice.paid_at)}).`
         : `${detail.invoice.number} for ${detail.invoice.client_name} (${formatINR(detail.invoice.total_paise)}) is now marked PAID. ${skipped} pending reminder(s) cancelled.`;
+    },
+  },
+  {
+    name: "update_settings",
+    title: "Update business details",
+    description:
+      "Save the user's business details: business name, the name clients see, and UPI id (for the scan-to-pay QR on every pay page). " +
+      "Pass only the fields the user actually told you; never guess a UPI id. The login email and the MSME (Udyam) registration can't be changed here: " +
+      "the MSME registration needs the owner's own signed declaration, so send them to Settings for it. Sends nothing to anyone. Returns all saved settings.",
+    schema: UpdateSettingsSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run({ env, ws, base }, args) {
+      const cur = (await one<Workspace>(env.DB, "SELECT * FROM workspaces WHERE id = ?", ws.id)) ?? ws;
+      const next = {
+        name: args.business_name ?? cur.name,
+        sender_name: args.sender_name ?? cur.sender_name,
+        upi_id: args.upi_id !== undefined ? args.upi_id || null : cur.upi_id,
+      };
+      const label = { name: "business name", sender_name: "name clients see", upi_id: "UPI id" } as const;
+      const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => (next[k] ?? null) !== (cur[k] ?? null));
+      if (changed.length) await run(env.DB, "UPDATE workspaces SET name = ?, sender_name = ?, upi_id = ? WHERE id = ?", next.name, next.sender_name, next.upi_id, ws.id);
+      const head = changed.length ? `Saved: ${changed.map((k) => label[k]).join(", ")}.` : "Nothing changed; these were already saved.";
+      return `${head}\n\n${settingsText({ ...cur, ...next }, base)}\n\nThese apply to every invoice and pay page straight away, including ones already sent.`;
     },
   },
 ];

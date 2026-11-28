@@ -14,18 +14,19 @@ Chaser is a payment-chasing service for freelancers and small businesses in Indi
 
 1. [Try it in 2 minutes](#try-it-in-2-minutes)
 2. [What Claude can and can't do](#what-claude-can-and-cant-do)
-3. [Architecture](#architecture)
-4. [How it flows](#how-it-flows)
-5. [Data model](#data-model)
-6. [Email delivery](#email-delivery)
-7. [Sign-up and login](#sign-up-and-login)
-8. [Security and correctness](#security-and-correctness)
-9. [Project structure](#project-structure)
-10. [Run it locally](#run-it-locally)
-11. [Tests](#tests)
-12. [Deploy your own](#deploy-your-own)
-13. [Configuration reference](#configuration-reference)
-14. [Limits and known caveats](#limits-and-known-caveats)
+3. [MSME protection: the law as a payment reminder](#msme-protection-the-law-as-a-payment-reminder)
+4. [Architecture](#architecture)
+5. [How it flows](#how-it-flows)
+6. [Data model](#data-model)
+7. [Email delivery](#email-delivery)
+8. [Sign-up and login](#sign-up-and-login)
+9. [Security and correctness](#security-and-correctness)
+10. [Project structure](#project-structure)
+11. [Run it locally](#run-it-locally)
+12. [Tests](#tests)
+13. [Deploy your own](#deploy-your-own)
+14. [Configuration reference](#configuration-reference)
+15. [Limits and known caveats](#limits-and-known-caveats)
 
 ---
 
@@ -38,7 +39,7 @@ Open **https://chaser.prashanth-tiwari.workers.dev/demo**. Or go to `/login`, cl
 demo-chaser-reviewer-2026-key-0001
 ```
 
-The demo already has three invoices: one paid, one overdue with two reminders sent, and one where the client pressed "I've paid". **Email in the demo is always simulated:** every email is written out in full in the invoice's history but never delivered, so Send is safe to try.
+The demo already has three invoices: one paid, one overdue with two reminders sent, and one where the client pressed "I've paid". The demo business is set up as a registered micro enterprise, so the two unpaid pay pages also show [MSME protection](#msme-protection-the-law-as-a-payment-reminder): one with a legal pay-by date, the other with interest building up. **Email in the demo is always simulated:** every email is written out in full in the invoice's history but never delivered, so Send is safe to try.
 
 ### 2. Connect Claude
 In Claude, open **Settings → Connectors → Add custom connector**, name it **Chaser**, choose **No sign-in**, and paste:
@@ -79,8 +80,60 @@ The demo never delivers email. To see real delivery:
 | `list_invoices` | Lists invoices, filtered by draft, sent, viewed, overdue, paid or cancelled |
 | `get_invoice` | Full detail: views, reminders sent and pending, recent activity, and whether the client says they've paid |
 | `mark_paid` | Marks an invoice paid and cancels its pending reminders. Safe to repeat |
+| `update_settings` | Saves business details the owner tells Claude: business name, the name clients see, and **UPI id**. Never the login email or the MSME registration, which needs the owner's own declaration |
 
-**Human in the loop:** there is no "send" tool. Claude can draft, edit, read and mark invoices paid, but only a person pressing **Send** in the dashboard can email a client.
+**Human in the loop:** there is no "send" tool. Claude can draft, edit, read, mark invoices paid and save business details, but only a person pressing **Send** in the dashboard can email a client. If you ask Claude to send, it gives you the review link instead. After you press Send once, every reminder goes out on its own schedule, so nobody has to send reminders by hand.
+
+> **Beyond the spec:** the spec lists five tools. `update_settings` is a sixth, so an owner can say *"my UPI is riya@okhdfc"* instead of opening Settings. It changes what clients see but never contacts anyone, so the human-in-the-loop rule still holds.
+
+---
+
+## MSME protection: the law as a payment reminder
+
+Every invoicing app sends reminders, and clients learn to ignore them, because ignoring them costs nothing. Indian law changed that for small businesses, but almost nobody uses it:
+
+| Law | What it says |
+|---|---|
+| **MSMED Act 2006, Section 15** | A buyer must pay a registered micro or small enterprise by the agreed date, and the agreed period can't exceed **45 days** |
+| **MSMED Act, Section 16** | Paid late, the amount carries **compound interest, added monthly, at 3× the RBI bank rate** (17.25% a year at a 5.75% bank rate) |
+| **Income Tax Act, Section 43B(h)** (from FY 2023-24) | A buyer who pays late can deduct the expense **only in the year they actually pay**, not the year they booked it |
+
+The tools that know these rules today work for the **buyer** (they warn payables teams about MSME bills). Chaser uses them for the **seller**: the reminder stops being a favour the seller asks for and becomes a deadline the client's own accountant cares about.
+
+**One-time setup with a declaration.** Before anyone can use Chaser (dashboard, API or Claude), they answer one question at `/app/setup`: *is your business a registered MSME?*
+- **Yes:** they enter the Udyam number, size and activity, and tick a declaration that the number belongs to their business, that the details are true, that Chaser shows it to clients without verifying it, and that they're responsible for it.
+- **No:** they tick a declaration that the business isn't registered.
+
+Chaser stores the answer, the time and the **exact words declared**, and never asks again. Changing the details later in **Settings** needs a fresh declaration. Claude can't do any of this: until setup is done, every Claude tool replies with the setup link.
+
+**Is the number genuine?** Chaser checks the format only. There's no free official API, and the government's lookup page has a captcha. So each pay page says the number was *declared by* the seller and links to [udyamregistration.gov.in](https://udyamregistration.gov.in/), where the client can check it. A client's finance team has to check this anyway, because their own tax deduction depends on it. For production, a paid KYC API (several Indian providers offer Udyam lookups) would confirm the number automatically.
+
+**How it works.** For each invoice of a declared MSME, Chaser works out:
+- **Legal pay-by date:** the due date, or invoice date + 45 days if that comes first. If the due date is later than the law allows, the owner is warned.
+- **Interest so far:** from the day after that date, compounded monthly at 3× `RBI_BANK_RATE`. It stops counting on the day the invoice is paid.
+
+And it shows them where each person will see them:
+
+| Where | Before the legal date | After it |
+|---|---|---|
+| Client pay page | "Pay by 12 Dec 2026 to keep your tax deduction on this invoice", with the days left | "The legal payment date was 12 Dec 2026", with days late and interest so far |
+| Invoice email and every reminder | One calm paragraph under the message, added by Chaser (Claude's text is never changed) | The same, with the interest figure |
+| Owner's dashboard and invoice page | Legal date and days left | Interest so far, in red |
+| Claude (`get_invoice`, `list_invoices`) | Legal date, so you can ask *"which clients lose their tax deduction this week?"* | Days late and interest |
+
+```mermaid
+flowchart LR
+    S["Owner adds Udyam number<br/>(micro or small; services or manufacturing)"] --> D["Legal pay-by date<br/>= earlier of due date and invoice date + 45 days"]
+    D --> B{"Paid by then?"}
+    B -- yes --> OK["Client keeps their tax deduction"]
+    B -- no --> I["Interest builds up: 3x bank rate, monthly<br/>Deduction moves to the year it's paid"]
+    D -.-> P["Pay page, emails, dashboard, Claude"]
+    I -.-> P
+```
+
+**Who's covered.** Only micro and small enterprises with a Udyam registration, in manufacturing or services. Traders and medium enterprises aren't covered by these rules, so Chaser saves their details but shows clients nothing. Everything is labelled as general information, not legal advice. The logic is a few pure functions in [`src/services/msme.ts`](src/services/msme.ts).
+
+**Why it matters beyond Chaser.** It's the same rule from the other side: every bill a company receives from a micro or small supplier has a date after which that company loses a tax deduction. A spend-management or bill-pay product could flag those bills and pay them first.
 
 ---
 
@@ -257,6 +310,11 @@ erDiagram
         int email_verified
         text gmail_address "optional Connect Gmail"
         text gmail_refresh_token "AES-GCM encrypted"
+        text msme_udyam "UDYAM-XX-00-0000000"
+        text msme_size "micro or small"
+        text msme_activity "services, manufacturing, trading"
+        text msme_answered_at "one-time setup done"
+        text msme_declaration "exact words declared"
     }
     invoices {
         int id PK
@@ -307,7 +365,7 @@ erDiagram
 **Conventions:**
 - **Money:** whole **paise**, so there's no floating-point rounding; shown with `Intl` en-IN, for example ₹1,25,000.
 - **Dates:** calendar dates are **IST** `YYYY-MM-DD`; timestamps are ISO UTC.
-- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, and `0003_login_codes.sql` adds email codes and `email_verified`.
+- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, `0003_login_codes.sql` adds email codes and `email_verified`, `0004_msme.sql` adds the MSME columns, and `0005_msme_declaration.sql` adds the one-time setup and declaration record.
 
 ---
 
@@ -344,7 +402,8 @@ flowchart LR
 | **Workspace key** | Reviewers and the demo | A 32-character random token. It's also the last part of the Claude connector URL |
 
 - **New accounts:** with Google configured, new accounts can only be created through Google or an email code, so every new account has a verified email.
-- **Code login safety:** an email code opens a workspace only if that workspace's email was verified. An old key-created workspace can't be taken over by someone who shares its email.
+- **Code login safety:** an email code opens a workspace only if that workspace's email was verified. An old key-created workspace can't be taken over by someone who shares its email. Changing the email in Settings clears the verified flag until the new address is proven, so a typo can't hand the workspace to a stranger. Claude can't change the login email at all.
+- **One workspace per person:** signing in again, by Google or by email code, opens the same workspace, so the Claude connector URL never changes. If someone signs up with an email code and later uses Google with the same address, Google opens that same workspace.
 - **Session:** after login, a cookie `ck` (HttpOnly, Secure, SameSite=Lax, 1 year) holds the workspace token.
 
 ---
@@ -372,7 +431,7 @@ src/
   db.ts               D1 helpers, row types, random ids
   mcp/
     handler.ts        JSON-RPC 2.0 over Streamable HTTP, server instructions
-    tools.ts          The 5 tools: zod schemas to JSON Schema, text responses for Claude
+    tools.ts          The 6 tools: zod schemas to JSON Schema, text responses for Claude
   services/
     invoices.ts       Create, update, list, get, paid, cancel, status, view and claim tracking
     reminders.ts      Send invoice, send reminder now, hourly runner (atomic claims)
@@ -380,6 +439,7 @@ src/
     smtp.ts           Minimal SMTP client over cloudflare:sockets
     google.ts         OAuth, ID token checks, AES-GCM token storage, Gmail API, MIME builder
     loginCode.ts      Email login codes
+    msme.ts           MSME legal pay-by date and Section 16 interest (pure functions)
     templates.ts      Default reminders, placeholder rendering, email HTML
     schemas.ts        zod schemas, email clean-up, friendly error messages
     money.ts dates.ts Paise maths and INR formatting; IST dates
@@ -392,10 +452,10 @@ src/
     publicPage.ts     Client invoice and UPI pay page, SVG QR
     settings.ts       Business details, connector, email status
     legal.ts          Privacy policy and terms
-migrations/           0001 core, 0002 Google, 0003 login codes
+migrations/           0001 core, 0002 Google, 0003 login codes, 0004 MSME, 0005 MSME declaration
 seed/demo.sql         Reviewer demo workspace (relative dates, safe to re-run)
 test/
-  e2e.mjs             148 end-to-end checks
+  e2e.mjs             207 end-to-end checks
   fakeD1.mjs          D1 on node:sqlite, Worker bundler, Node socket stand-in
   local-server.mjs    Runs the real Worker at localhost:8787
   fake-claude.mjs     Sends Claude's exact MCP calls to the local server
@@ -437,17 +497,19 @@ Links in emails sent from your laptop point to `localhost`, so they only open on
 ## Tests
 
 ```bash
-npm test        # 148 checks, about 5 seconds, no network
+npm test        # 207 checks, about 5 seconds, no network
 ```
 
 The suite bundles the real Worker with esbuild and runs it in Node against an in-memory D1. It stands in fake Google (OAuth, Gmail API, revoke) and a fake SMTP server, so every flow runs end to end without real credentials. It covers:
 
-- **MCP:** protocol handshake, all 5 tools, input errors Claude can act on
+- **MCP:** protocol handshake, all 6 tools (none can send), input errors Claude can act on
 - **Invoices:** totals in paise, due-date rescheduling, change log only for real changes
 - **Sending:** atomic send and reminder claims, the cron, skipping past reminders, view counting (owner and bots excluded), "I've paid" then mark paid
 - **Google:** state CSRF, ID token checks, encrypted tokens, revoked access, accounts that can't be linked twice
 - **Email codes:** hashing, expiry, single use, 5-try limit, hourly limit, verified-workspace rule
 - **SMTP:** multi-line replies, AUTH, "via Chaser" From, Reply-To, wrong password, refused recipient
+- **One-time setup:** dashboard, API and Claude locked until answered; declaration required for "yes" and "no"; exact words stored; never asked again; changed details need a fresh declaration
+- **MSME:** legal date (due date vs the 45-day cap), compound interest matched against an independent calculation, pay page, emails, Claude's tools, Udyam validation, traders excluded, switching off, configurable bank rate
 - **Safety:** XSS escaping on every page, inline scripts parse, `robots.txt` and `noindex`, CSRF on the JSON API
 
 ---
@@ -461,6 +523,7 @@ npx wrangler d1 create chaser-db            # put the database_id in wrangler.to
 npm run db:migrate                          # 0001 core schema
 npm run db:migrate:google                   # 0002 Google + Gmail columns
 npm run db:migrate:codes                    # 0003 email login codes
+npm run db:migrate:msme                     # 0004 + 0005 MSME protection and declaration (run before the seed)
 npm run db:seed                             # reviewer demo workspace
 # set APP_URL (and the other [vars]) in wrangler.toml
 npx wrangler secret put SMTP_PASS           # Gmail app password (real email)
@@ -500,6 +563,7 @@ npm run deploy
 | `RESEND_API_KEY` | secret | Optional fallback email provider |
 | `EMAIL_FROM` | var | From address for Resend |
 | `SMTP_HOST` / `SMTP_PORT` | var | Override for `smtp.gmail.com:465` |
+| `RBI_BANK_RATE` | var | RBI bank rate in % for MSME interest (default `5.75`). Update it when the RBI changes the rate |
 
 ---
 
@@ -507,5 +571,6 @@ npm run deploy
 
 - **Gmail sending limit:** about **500 emails a day** per Gmail account on a rolling 24 hours, shared with that account's normal mail. Google doesn't publish a live counter. For more volume, use a Google Workspace account (about 2,000 a day) or set `RESEND_API_KEY` with your own domain.
 - **"Unverified app" screen:** it appears only for the optional **Connect Gmail** (`gmail.send`), and only until Google verifies the app. Sign-in and SMTP sending never show it. Connect Gmail is hidden when SMTP is configured.
+- **MSME calculations are close approximations:** the law counts the 45 days from when the buyer *accepts* the goods or services, and Chaser uses the invoice date. Months are counted as 30 days, and the bank rate is a setting, not a live feed. The pages say "about" and "not legal advice".
 - **Reminder timing:** reminders go out in the hourly run on their send date (IST), not at an exact minute.
 - **Data deletion:** there's no self-serve workspace deletion yet. It's handled on request through the contact on `/privacy`.

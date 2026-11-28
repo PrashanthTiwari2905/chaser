@@ -22,6 +22,8 @@ GOOGLE_SITE_VERIFICATION = "HxtprPWAAs_AM1RWHnDEJ9qVjxVEywSwi2KLdaeG5xU"
 SYSTEM_SENDER_EMAIL = ""
 # Gmail account that sends all email over SMTP (its App Password is the SMTP_PASS secret).
 SMTP_USER = "tiwariprashanth.2905@gmail.com"
+# RBI bank rate (%) for MSMED Act late-payment interest (3x this, compounded monthly). Update when the RBI changes it.
+RBI_BANK_RATE = "5.75"
 
 [observability]
 enabled = true

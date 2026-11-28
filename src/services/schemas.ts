@@ -100,6 +100,26 @@ export const SettingsSchema = z.object({
   ]),
 });
 
+/** Business details Claude can save (MCP update_settings). Left out on purpose: the login email (it's how the owner
+ *  signs in) and the MSME registration (it needs the owner's own declaration). Both change only in Settings. */
+export const UpdateSettingsSchema = z
+  .object({
+    business_name: SettingsSchema.shape.name.optional().describe("Workspace / business name."),
+    sender_name: SettingsSchema.shape.sender_name.optional().describe("The name clients see on invoices, emails and the pay page."),
+    upi_id: SettingsSchema.shape.upi_id.optional().describe('UPI id for the scan-to-pay QR on every pay page, e.g. "name@okhdfc". Pass "" to remove it. Use exactly what the user typed; never guess or invent one.'),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "Pass at least one setting to change" });
+
+/** MSME protection settings. An empty Udyam number switches it off. */
+export const MsmeSettingsSchema = z
+  .object({
+    msme_udyam: z.union([z.literal(""), z.string().trim().regex(/^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/, "should look like UDYAM-MH-12-0012345")]),
+    msme_size: z.enum(["", "micro", "small"]).default(""),
+    msme_activity: z.enum(["", "services", "manufacturing", "trading"]).default(""),
+  })
+  .refine((v) => !v.msme_udyam || v.msme_size, { message: "choose micro or small", path: ["msme_size"] })
+  .refine((v) => !v.msme_udyam || v.msme_activity, { message: "choose what your business does", path: ["msme_activity"] });
+
 export const NewWorkspaceSchema = z.object({
   name: SettingsSchema.shape.name,
   email: SettingsSchema.shape.email,
@@ -128,6 +148,7 @@ const FIELD_LABELS: Record<string, string> = {
   issue_date: "Issue date", due_date: "Due date", items: "Line item", reminders: "Reminder", upi_id: "UPI id",
   name: "Name", sender_name: "Name clients see", description: "description", quantity: "quantity", unit_price: "price",
   days_from_due: "days from due", subject: "subject", body: "email text",
+  msme_udyam: "Udyam number", msme_size: "Enterprise size", msme_activity: "What you do",
 };
 
 /** Messages for people (dashboard/settings): "Client email doesn't look like an email address". */

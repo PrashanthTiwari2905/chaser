@@ -10,6 +10,11 @@ export function todayIST(): string {
   return new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+/** ISO UTC timestamp -> its YYYY-MM-DD date in India. */
+export function istDateOf(iso: string): string {
+  return new Date(Date.parse(iso) + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 export function isYmd(s: string): boolean {
   if (!YMD_RE.test(s)) return false;
   const t = Date.parse(s + "T00:00:00Z");

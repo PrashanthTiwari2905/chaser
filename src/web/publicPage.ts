@@ -5,6 +5,7 @@ import type { InvoiceRow, ItemRow } from "../db";
 import { formatINR, rupeesPlain } from "../services/money";
 import { fmtDate, todayIST, daysBetween } from "../services/dates";
 import { page, escape, jsonForScript, LOGO } from "./layout";
+import type { MsmeInfo } from "../services/msme";
 
 /** Crisp, theme-proof QR as a single SVG path (always dark-on-white so every scanner reads it). */
 export function qrSvg(data: string, size = 200): string {
@@ -69,13 +70,44 @@ const STYLE = `<style>
 .claimrow{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:24px;padding-top:18px;border-top:1px solid var(--border)}
 .preview{border-left:3px solid var(--warn);background:var(--warn-soft);padding:10px 16px;margin-bottom:18px;font-size:14px}
 .thanks{display:none}.claimed .thanks{display:block}.claimed .claim-btn,.claimed .claim-q{display:none}
+.legal{margin-top:22px;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--text);padding:22px 28px}
+.legal.late{border-left-color:var(--danger)}
+.legal h2{font-size:22px;font-weight:400;margin-top:8px;line-height:1.25}
+.legal .facts{display:flex;gap:28px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.legal .facts b{display:block;font-family:var(--serif);font-weight:500;font-size:24px;margin-top:4px;font-variant-numeric:lining-nums tabular-nums}
+.legal.late .facts .int b{color:var(--danger)}
+.legal .fine{font-size:12px;color:var(--faint);margin-top:14px}
 .by{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:30px;color:var(--faint);font-size:13px}
-@media (max-width:680px){.paper{padding:30px 22px 28px}.ttl{font-size:36px}.from{text-align:left}.meta{grid-template-columns:1fr 1fr}.grand{flex-wrap:wrap;gap:16px}.grand .stamp{font-size:18px}
+@media (max-width:680px){.legal{padding:20px}.paper{padding:30px 22px 28px}.ttl{font-size:36px}.from{text-align:left}.meta{grid-template-columns:1fr 1fr}.grand{flex-wrap:wrap;gap:16px}.grand .stamp{font-size:18px}
 .slip{padding:22px 20px}.pay{grid-template-columns:1fr;justify-items:center;text-align:center}.grand b{font-size:28px}.lines th+th,.lines td+td{padding-left:10px}}
 @media print{body{background:#fff;color:#000}.noprint{display:none!important}.paper{box-shadow:none;border:0;padding:0}.docw{padding:0}.stamp{mix-blend-mode:normal}}
 </style>`;
 
-export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean }): string {
+/** The MSME panel: before the legal date, the client's tax deduction is at stake; after it, interest is running. */
+function legalBlock(ws: Workspace, inv: InvoiceRow, m: MsmeInfo | null | undefined): string {
+  if (!m || inv.status === "paid" || inv.status === "cancelled") return "";
+  const who = `${escape(ws.sender_name)} is a registered ${m.size === "micro" ? "micro" : "small"} enterprise`;
+  const fine = `<p class="fine">Registration number declared by ${escape(ws.sender_name)}; you can check it on <a href="https://udyamregistration.gov.in/" target="_blank" rel="noopener noreferrer">udyamregistration.gov.in</a>. ${m.capped ? "The due date above is later than the 45-day limit in Section 15 of the MSMED Act, so the legal date is 45 days from the invoice date. " : ""}General information, not legal advice. Section 43B(h) applies to buyers who claim this as a business expense.</p>`;
+  if (!m.late) {
+    const left = m.daysLeft === 0 ? "Today" : m.daysLeft === 1 ? "1 day" : `${m.daysLeft} days`;
+    return `<section class="legal">
+  <p class="label">Registered MSME · ${escape(m.udyam)}</p>
+  <h2>Pay by ${escape(fmtDate(m.deadline))} to keep your tax deduction on this invoice.</h2>
+  <p class="muted" style="margin-top:10px;max-width:40em">${who}. Under Section 43B(h) of the Income Tax Act, a business can deduct a payment to a micro or small enterprise in the year it was booked only if it's paid within the legal limit. Paid later, the deduction moves to the year you pay, and interest starts under the MSMED Act.</p>
+  <div class="facts"><div><span class="label">Legal pay-by date</span><b>${escape(fmtDate(m.deadline))}</b></div><div><span class="label">Time left</span><b>${escape(left)}</b></div></div>
+  ${fine}
+</section>`;
+  }
+  return `<section class="legal late">
+  <p class="label">Registered MSME · ${escape(m.udyam)}</p>
+  <h2>The legal payment date for this invoice was ${escape(fmtDate(m.deadline))}.</h2>
+  <p class="muted" style="margin-top:10px;max-width:40em">${who}. Under Section 16 of the MSMED Act, a late payment carries compound interest, added monthly, at three times the RBI bank rate (${m.annualRate}% a year). Under Section 43B(h), the tax deduction for this invoice now moves to the year it's paid.</p>
+  <div class="facts"><div><span class="label">Days late</span><b>${m.daysLate}</b></div><div class="int"><span class="label">Interest so far</span><b>≈ ${escape(formatINR(m.interestPaise))}</b></div><div><span class="label">Invoice amount</span><b>${escape(formatINR(inv.total_paise))}</b></div></div>
+  ${fine}
+</section>`;
+}
+
+export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean; msme?: MsmeInfo | null }): string {
   const rb = ribbon(inv);
   const payable = inv.status === "sent" || (opts.ownerPreview && inv.status === "draft");
   const showUpi = payable && inv.currency === "INR" && !!ws.upi_id;
@@ -117,7 +149,7 @@ ${opts.ownerPreview && inv.status === "draft" ? `<div class="preview noprint"><b
 <div class="rib ${rb.cls}"><span class="st">${escape(rb.text)}</span><span class="noprint"><button class="btn btn-sm btn-ghost" onclick="window.print()">Save as PDF</button></span></div>
 <article class="paper">
   <div class="ihead"><div><div class="ttl">Invoice</div><div class="mono muted" style="margin-top:10px;font-size:14px">${escape(inv.number)}</div></div>
-  <div class="from"><b>${escape(ws.sender_name)}</b><span class="muted">${escape(ws.email)}</span></div></div>
+  <div class="from"><b>${escape(ws.sender_name)}</b><span class="muted">${escape(ws.email)}</span>${opts.msme ? `<span class="muted mono" style="display:block;font-size:12px;margin-top:4px">Udyam ${escape(opts.msme.udyam)}</span>` : ""}</div></div>
   <div class="meta"><div><div class="label">Billed to</div><div class="v" style="font-weight:500">${escape(inv.client_name)}</div></div>
   <div><div class="label">Issued</div><div class="v">${escape(fmtDate(inv.issue_date))}</div></div>
   <div><div class="label">Due</div><div class="v" style="font-weight:500">${escape(fmtDate(inv.due_date))}</div></div>
@@ -127,6 +159,7 @@ ${opts.ownerPreview && inv.status === "draft" ? `<div class="preview noprint"><b
   <div class="grand">${stamp}<span class="muted">Total due</span><b class="num">${escape(formatINR(inv.total_paise))}</b></div>
   ${inv.notes ? `<div class="notes"><div class="label">Notes</div><p style="margin-top:8px;white-space:pre-wrap">${escape(inv.notes)}</p></div>` : ""}
 </article>
+${legalBlock(ws, inv, opts.msme)}
 ${payBlock}
 <p class="by">${LOGO.replace('width="22" height="22"', 'width="15" height="15"')} Sent with Chaser on behalf of ${escape(ws.sender_name)}</p>
 </div>`;

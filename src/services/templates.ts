@@ -67,12 +67,13 @@ export interface RenderedEmail {
 }
 
 /** Render a plain-text body into a safe HTML email with the pay-link footer always appended. */
-export function renderEmail(subjectTpl: string, bodyTpl: string, inv: InvoiceRow, ws: Workspace, payLink: string): RenderedEmail {
+export function renderEmail(subjectTpl: string, bodyTpl: string, inv: InvoiceRow, ws: Workspace, payLink: string, note?: string | null): RenderedEmail {
   const vars = varsFor(inv, payLink);
   const subject = renderTemplate(subjectTpl, vars).replace(/[\r\n]+/g, " ").slice(0, 250);
   const bodyText = renderTemplate(bodyTpl, vars);
   const footerText = `View and pay invoice ${inv.number} (${vars.amount}): ${payLink}\n\nSent via Chaser on behalf of ${ws.sender_name}`;
-  const text = `${bodyText}\n\n--\n${footerText}`;
+  // note: the MSME paragraph (legal pay-by date / interest), added by Chaser, never by Claude.
+  const text = `${bodyText}${note ? `\n\n${note}` : ""}\n\n--\n${footerText}`;
 
   const linkEsc = escHtml(payLink);
   const bodyHtml = escHtml(bodyText)
@@ -88,6 +89,7 @@ export function renderEmail(subjectTpl: string, bodyTpl: string, inv: InvoiceRow
 <div style="color:#5f6470">Invoice ${escHtml(inv.number)} &middot; due ${escHtml(vars.due_date)}</div>
 <div style="font-size:22px;font-weight:700;margin:4px 0 14px">${escHtml(vars.amount)}</div>
 <a href="${linkEsc}" style="display:inline-block;background:#0f6e5c;color:#ffffff;text-decoration:none;padding:11px 18px;border-radius:8px;font-weight:600">View &amp; pay invoice</a>
+${note ? `<p style="margin:16px 0 0;padding:10px 0 0;border-top:1px solid #e4e4df;font-size:13px;line-height:1.55;color:#4a4f59">${escHtml(note)}</p>` : ""}
 </td></tr></table>
 </td></tr></table>
 <p style="font-size:12px;color:#8a8f99;margin:16px 0 0">Sent via Chaser on behalf of ${escHtml(ws.sender_name)}</p>
@@ -96,12 +98,13 @@ export function renderEmail(subjectTpl: string, bodyTpl: string, inv: InvoiceRow
 }
 
 /** The first email: the invoice itself, sent when the owner presses Send. */
-export function invoiceEmail(inv: InvoiceRow, ws: Workspace, payLink: string): RenderedEmail {
+export function invoiceEmail(inv: InvoiceRow, ws: Workspace, payLink: string, note?: string | null): RenderedEmail {
   return renderEmail(
     `Invoice {{invoice_number}} from ${ws.sender_name}: {{amount}} due {{due_date}}`,
     `Hi {{client_name}},\n\nHere is invoice {{invoice_number}} for ${inv.title}. The total is {{amount}}, due on {{due_date}}.\n\nYou can view the invoice, download a PDF, and pay by UPI here: {{pay_link}}\n\nThank you for your business.\n${ws.sender_name}`,
     inv,
     ws,
     payLink,
+    note,
   );
 }

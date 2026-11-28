@@ -44,13 +44,19 @@ const DB = {
 sqlite.exec(readFileSync(path.join(root, "migrations/0001_init.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0002_google.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0003_login_codes.sql"), "utf8"));
+sqlite.exec(readFileSync(path.join(root, "migrations/0004_msme.sql"), "utf8"));
+sqlite.exec(readFileSync(path.join(root, "migrations/0005_msme_declaration.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "seed/demo.sql"), "utf8"));
 
 const env = { DB, APP_URL: "https://chaser.test.workers.dev", EMAIL_FROM: "Chaser <onboarding@resend.dev>" };
 const BASE = env.APP_URL;
 const DEMO = "demo-chaser-reviewer-2026-key-0001";
 
+// Most sections test other features, so their workspaces count as having answered the one-time MSME setup
+// ("not registered"). The "One-time setup" section switches this off and tests the real flow and the lock.
+let autoSetup = true;
 async function req(method, p, { body, headers = {}, cookie, cookies, e = env } = {}) {
+  if (autoSetup) sqlite.exec("UPDATE workspaces SET msme_answered_at = created_at WHERE msme_answered_at IS NULL");
   const pending = [];
   const h = { ...headers };
   if (cookie || cookies) h.cookie = [cookie ? `ck=${cookie}` : "", cookies ?? ""].filter(Boolean).join("; ");
@@ -86,7 +92,7 @@ const notif = await req("POST", MCP, { body: { jsonrpc: "2.0", method: "notifica
 check("notification returns 202 empty", notif.status === 202 && notif.text === "");
 const list = await rpc("tools/list");
 const tools = list.json?.result?.tools ?? [];
-check("tools/list returns exactly 5 tools", tools.length === 5, tools.map((t) => t.name));
+check("tools/list returns 6 tools, none of them can send", tools.length === 6 && !tools.some((t) => /send|remind/.test(t.name)), tools.map((t) => t.name));
 check("tool schemas are clean objects", tools.every((t) => t.inputSchema.type === "object" && !t.inputSchema.$schema));
 check("read-only hints set", tools.find((t) => t.name === "list_invoices").annotations.readOnlyHint === true);
 check("ping returns {}", JSON.stringify((await rpc("ping")).json?.result) === "{}");
@@ -360,6 +366,11 @@ check("connect mode requires being logged in", (await req("GET", "/auth/google?m
 const conn = await googleRound("good-carol", { mode: "connect", ck: keyTok });
 check("key-created workspace can connect Gmail", conn.headers.get("location") === "/app/settings?gmail=connected" && wsRow("token", keyTok).gmail_address === "carol@gmail.com" && wsRow("token", keyTok).google_sub === "carol");
 check("after connecting, Google sign-in opens that same workspace", cookieVal(await googleRound("id-carol"), "ck") === keyTok);
+sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, created_at, email_verified) VALUES ('Dana', 'dana@gmail.com', 'DanaCodeSignupToken0000000000001', 'Dana', ?, 1)").run(new Date().toISOString());
+check("signed up by email code, then Google with the same email: same workspace, same connector link", cookieVal(await googleRound("id-dana"), "ck") === "DanaCodeSignupToken0000000000001" && wsRow("token", "DanaCodeSignupToken0000000000001").google_sub === "dana");
+check("and Google keeps opening it", cookieVal(await googleRound("id-dana"), "ck") === "DanaCodeSignupToken0000000000001");
+sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, created_at, email_verified) VALUES ('Erin', 'erin@gmail.com', 'ErinKeyCreatedToken0000000000001', 'Erin', ?, 0)").run(new Date().toISOString());
+check("an unverified (key-created) workspace with that email is not taken over by Google", cookieVal(await googleRound("id-erin"), "ck") !== "ErinKeyCreatedToken0000000000001");
 const taken = await googleRound("good-alice", { mode: "connect", ck: newTok });
 check("a Google account can't be linked to two workspaces", taken.headers.get("location") === "/app/settings?gmail=taken" && wsRow("token", newTok).google_sub == null);
 const off = await req("POST", "/api/gmail/disconnect", { e: genv, cookie: aliceTok, body: {} });
@@ -493,6 +504,159 @@ check("and the code logs you in", !!lcode && cookieVal(await req("POST", "/login
 check("demo workspace stays simulated even with SMTP", (await req("GET", "/app/settings", { e: senv, cookie: DEMO })).text.includes("demo workspace never delivers"));
 smtpSrv.close();
 delete globalThis.__CHASER_CONNECT__;
+
+console.log("\nMSME protection (MSMED Act s.15/16, Income Tax Act s.43B(h))");
+{
+  const INR = (p) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", ...(p % 100 === 0 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }).format(p / 100);
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const fmtD = (y) => { const [a, b, c] = y.split("-").map(Number); return `${c} ${MON[b - 1]} ${a}`; };
+  const addD = (y, n) => new Date(Date.parse(y + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+  const diff = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 864e5);
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const interest = (p, pct, days) => { const r = pct / 100 / 12; return Math.round(p * Math.pow(1 + r, Math.floor(days / 30)) * (1 + (r * (days % 30)) / 30) - p); };
+
+  check("demo workspace is a registered micro enterprise", sqlite.prepare("SELECT msme_udyam FROM workspaces WHERE token = ?").get(DEMO).msme_udyam === "UDYAM-KA-00-0000001");
+
+  // An overdue invoice: the legal date has passed, so interest is running at 3 x 5.75% = 17.25% a year.
+  const late = sqlite.prepare("SELECT * FROM invoices WHERE public_id = 'DemoBluefin0002'").get();
+  const lateDeadline = late.due_date < addD(late.issue_date, 45) ? late.due_date : addD(late.issue_date, 45);
+  const daysLate = diff(lateDeadline, today);
+  const expInt = interest(late.total_paise, 17.25, daysLate);
+  const lp = await req("GET", "/i/DemoBluefin0002");
+  check("late invoice: pay page says the legal date has passed", lp.text.includes(`The legal payment date for this invoice was ${fmtD(lateDeadline)}`) && lp.text.includes("Section 16 of the MSMED Act") && lp.text.includes("17.25% a year"));
+  check("late invoice: interest is compound, monthly, from the legal date", daysLate > 0 && lp.text.includes(`≈ ${INR(expInt)}`), `${daysLate}d ${INR(expInt)}`);
+  check("pay page prints the Udyam number", lp.text.includes("Udyam UDYAM-KA-00-0000001") && scriptsParse(lp.text) === true);
+
+  // An invoice still inside the limit: the client's tax deduction is what's at stake.
+  const early = sqlite.prepare("SELECT * FROM invoices WHERE public_id = 'DemoKiteCo00003'").get();
+  const ep = await req("GET", "/i/DemoKiteCo00003");
+  check("on-time invoice: 'pay by … to keep your tax deduction'", ep.text.includes(`Pay by ${fmtD(early.due_date)} to keep your tax deduction`) && ep.text.includes("Section 43B(h)") && !ep.text.includes("Interest so far"));
+  check("paid invoice shows no legal panel", !(await req("GET", "/i/DemoNorthwind01")).text.includes("Registered MSME ·"));
+
+  const g = await call("get_invoice", { invoice_number: "INV-0002" });
+  check("Claude sees the legal date and interest (get_invoice)", g.content[0].text.includes("MSME (UDYAM-KA-00-0000001)") && g.content[0].text.includes("43B(h)") && g.content[0].text.includes(INR(expInt)), g.content[0].text);
+  const l = await call("list_invoices", { status: "sent" });
+  check("Claude can ask 'who loses their deduction this week?' (list_invoices)", l.content[0].text.includes("legal (MSME)") && l.content[0].text.includes("legal pay-by"), l.content[0].text);
+  const dl = await req("GET", "/api/invoices", { cookie: DEMO });
+  check("dashboard row shows the interest on the late invoice", dl.json.invoices.find((r) => r.number === "INV-0002")?.legal?.late === true);
+  const ed = await req("GET", "/app/invoices/INV-0002", { cookie: DEMO });
+  check("invoice page has the MSME panel", ed.text.includes('"msme":{') && ed.text.includes("Legal pay-by date") && scriptsParse(ed.text) === true);
+
+  const rem = await req("POST", "/api/invoices/INV-0002/remind", { cookie: DEMO, body: {} });
+  const remMail = JSON.parse(sqlite.prepare("SELECT detail FROM events WHERE invoice_id = ? AND type = 'reminder_sent' ORDER BY id DESC LIMIT 1").get(late.id).detail).email;
+  check("reminder email carries the interest note, added by Chaser", rem.json?.ok !== false && remMail.text.includes(`interest of about ${INR(expInt)}`) && remMail.text.includes("Section 43B(h)"), rem.text);
+
+  // A fresh workspace switches it on in Settings.
+  const MT = "MsmeTestToken0000000000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES ('Asha Prints', 'asha@prints.in', ?, 'Asha Prints', NULL, ?)").run(MT, new Date().toISOString());
+  const mrow = () => sqlite.prepare("SELECT msme_udyam, msme_size, msme_activity FROM workspaces WHERE token = ?").get(MT);
+  const sp = await req("GET", "/app/settings", { cookie: MT });
+  check("settings has the MSME section, off by default", sp.text.includes("MSME protection") && sp.text.includes("Add your Udyam number") && scriptsParse(sp.text) === true);
+  check("Udyam number is validated", (await req("POST", "/api/settings/msme", { cookie: MT, body: { msme_udyam: "UDYAM-123", msme_size: "micro", msme_activity: "services" } })).status === 400);
+  check("size is required with a Udyam number", (await req("POST", "/api/settings/msme", { cookie: MT, body: { msme_udyam: "UDYAM-MH-12-0012345", msme_size: "", msme_activity: "services" } })).status === 400);
+  const on = await req("POST", "/api/settings/msme", { cookie: MT, body: { msme_udyam: " udyam mh 12 0012345", msme_size: "small", msme_activity: "manufacturing", declare: true } });
+  check("messy Udyam number is tidied and saved", on.json?.covered === true && on.json.udyam === "UDYAM-MH-12-0012345" && mrow().msme_size === "small", on.text);
+
+  const mk = await req("POST", `/mcp/${MT}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_invoice", arguments: {
+    client_name: "Big Retail Ltd", client_email: "ap@bigretail.in", title: "Packaging, batch 7", items: [{ description: "Printed boxes", quantity: 1000, unit_price: 42 }], due_in_days: 60 } } } });
+  const mkText = mk.json.result.content[0].text;
+  check("a 60-day due date is flagged: the 45-day legal limit applies", mkText.includes(`legal pay-by date ${fmtD(addD(today, 45))}`) && mkText.includes("45-day legal limit"), mkText);
+  const mnum = mkText.match(/INV-\d{4}/)[0];
+  await req("POST", `/api/invoices/${mnum}/send`, { cookie: MT, body: {} });
+  const minv = sqlite.prepare("SELECT * FROM invoices WHERE number = ? AND workspace_id = (SELECT id FROM workspaces WHERE token = ?)").get(mnum, MT);
+  const sentMail = JSON.parse(sqlite.prepare("SELECT detail FROM events WHERE invoice_id = ? AND type = 'sent'").get(minv.id).detail).email;
+  check("the invoice email itself says 'please pay by' the legal date", sentMail.text.includes(`Please pay by ${fmtD(addD(today, 45))}`) && sentMail.text.includes("registered small enterprise (UDYAM-MH-12-0012345)"), sentMail.text);
+  check("pay page uses the 45-day date, not the later due date", (await req("GET", `/i/${minv.public_id}`)).text.includes(`Pay by ${fmtD(addD(today, 45))}`));
+
+  const tr = await req("POST", "/api/settings/msme", { cookie: MT, body: { msme_udyam: "UDYAM-MH-12-0012345", msme_size: "small", msme_activity: "trading", declare: true } });
+  check("traders aren't covered: saved, but nothing shown to clients", tr.json?.covered === false && !(await req("GET", `/i/${minv.public_id}`)).text.includes("Registered MSME ·"));
+  const off = await req("POST", "/api/settings/msme", { cookie: MT, body: { msme_udyam: "", msme_size: "", msme_activity: "", declare: true } });
+  check("an empty Udyam number switches it off", off.json?.covered === false && mrow().msme_udyam === null);
+  check("non-MSME invoice page nudges towards Settings", (await req("GET", `/app/invoices/${mnum}`, { cookie: MT })).text.includes("Registered MSME?"));
+  check("bank rate is configurable", (await req("GET", "/i/DemoBluefin0002", { e: { ...env, RBI_BANK_RATE: "6.5" } })).text.includes("19.5% a year"));
+}
+
+console.log("\nClaude saves business details (update_settings)");
+{
+  const T = "SettingsToolToken000000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at, email_verified) VALUES ('Dev Studio', 'dev@studio.in', ?, 'Dev Studio', NULL, ?, 1)").run(T, new Date().toISOString());
+  const row = () => sqlite.prepare("SELECT * FROM workspaces WHERE token = ?").get(T);
+  const mc = async (name, args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json.result;
+
+  const d = await mc("create_invoice", { client_name: "Acme", title: "Work", items: [{ description: "x", unit_price: 100 }], due_in_days: 7 });
+  check("no UPI id yet: Claude is told to ask for it", d.content[0].text.includes("no UPI id saved") && d.content[0].text.includes("update_settings"));
+  const u = await mc("update_settings", { upi_id: "devstudio@okhdfc" });
+  check("Claude saves the UPI id", !u.isError && row().upi_id === "devstudio@okhdfc" && u.content[0].text.includes("Saved: UPI id"), u.content[0].text);
+  check("pay page now has the QR for that UPI id", (await req("GET", `/i/${sqlite.prepare("SELECT public_id FROM invoices WHERE workspace_id = ?").get(row().id).public_id}`, { cookie: T })).text.includes("pa=devstudio%40okhdfc"));
+  check("bad UPI id is refused, nothing saved", (await mc("update_settings", { upi_id: "not a upi" })).isError === true && row().upi_id === "devstudio@okhdfc");
+  const n = await mc("update_settings", { sender_name: "Dev Studio LLP", business_name: "Dev Studio LLP" });
+  check("Claude updates the names clients see", row().sender_name === "Dev Studio LLP" && n.content[0].text.includes("name clients see"));
+  const ms = await mc("update_settings", { msme_udyam: "UDYAM-KA-03-0000042", msme_size: "micro", msme_activity: "services" });
+  check("Claude can't set an MSME registration (it needs the owner's declaration)", ms.isError === true && row().msme_udyam === null);
+  check("Claude's tool description sends the owner to Settings for it", tools.find((t) => t.name === "update_settings").description.includes("declaration"));
+  check("empty call is refused", (await mc("update_settings", {})).isError === true);
+  check("the login email can't be changed through Claude", !("email" in (tools.find((t) => t.name === "update_settings").inputSchema.properties)) && row().email === "dev@studio.in");
+  check("server instructions: Claude can't send, points to the review link", init.json.result.instructions.includes("only they can send") && init.json.result.instructions.includes("update_settings"));
+  // Changing the login email in Settings: the new address isn't proven, so email-code login won't open this workspace.
+  await req("POST", "/api/settings", { cookie: T, body: { name: "Dev Studio LLP", sender_name: "Dev Studio LLP", email: "Dev@Studio.in", upi_id: "devstudio@okhdfc" } });
+  check("same email (other case): still verified", row().email_verified === 1);
+  await req("POST", "/api/settings", { cookie: T, body: { name: "Dev Studio LLP", sender_name: "Dev Studio LLP", email: "someone.else@gmail.com", upi_id: "devstudio@okhdfc" } });
+  check("new email: verified flag drops until proven", row().email_verified === 0 && row().email === "someone.else@gmail.com");
+}
+
+console.log("\nOne-time setup: MSME question and declaration");
+{
+  autoSetup = false;
+  const now = new Date().toISOString();
+  const A = "SetupYesToken0000000000000000001", B = "SetupNoToken00000000000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, created_at) VALUES ('Meera Textiles', 'meera@tex.in', ?, 'Meera Textiles', ?)").run(A, now);
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, created_at) VALUES ('Kabir Films', 'kabir@films.in', ?, 'Kabir Films', ?)").run(B, now);
+  const row = (t) => sqlite.prepare("SELECT * FROM workspaces WHERE token = ?").get(t);
+  const mcpA = (name, args = {}) => req("POST", `/mcp/${A}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+
+  check("before setup: the dashboard sends you to setup", (await req("GET", "/app", { cookie: A })).headers.get("location") === "/app/setup");
+  check("before setup: every app page is locked", (await req("GET", "/app/settings", { cookie: A })).headers.get("location") === "/app/setup");
+  const lockedApi = await req("GET", "/api/invoices", { cookie: A });
+  check("before setup: the API is locked too", lockedApi.status === 403 && lockedApi.json.setup === "/app/setup");
+  const lockedMcp = (await mcpA("list_invoices")).json.result;
+  check("before setup: Claude is told to send the owner to the setup page", lockedMcp.isError === true && lockedMcp.content[0].text.includes("/app/setup") && lockedMcp.content[0].text.includes("can't be done through Claude"));
+  const sp = await req("GET", "/app/setup", { cookie: A });
+  check("setup page asks the question and parses", sp.status === 200 && sp.text.includes("Is your business a registered MSME?") && sp.text.includes("udyamregistration.gov.in") && scriptsParse(sp.text) === true);
+
+  const yes = { registered: true, msme_udyam: "udyam-gj-05-0001234", msme_size: "micro", msme_activity: "manufacturing" };
+  check("no tick, no entry", (await req("POST", "/api/setup", { cookie: A, body: { ...yes, declare: false } })).json?.error?.includes("Tick the declaration") && !row(A).msme_answered_at);
+  check("'yes' needs a Udyam number", (await req("POST", "/api/setup", { cookie: A, body: { registered: true, msme_udyam: "", msme_size: "micro", msme_activity: "services", declare: true } })).status === 400);
+  check("'yes' needs a valid Udyam number", (await req("POST", "/api/setup", { cookie: A, body: { ...yes, msme_udyam: "12345", declare: true } })).status === 400);
+  const done = await req("POST", "/api/setup", { cookie: A, body: { ...yes, declare: true } });
+  const ra = row(A);
+  check("declared: answer, time and exact words are stored", done.json?.next === "/app?welcome=1" && !!ra.msme_answered_at && !!ra.msme_declared_at && ra.msme_udyam === "UDYAM-GJ-05-0001234" &&
+    ra.msme_declaration.startsWith("I, the owner of Meera Textiles, declare that Udyam registration number UDYAM-GJ-05-0001234 belongs to this business, that it is a micro enterprise in manufacturing"), ra.msme_declaration);
+  check("after setup the app opens", (await req("GET", "/app", { cookie: A })).status === 200);
+  check("never asked again: setup page now goes to the dashboard", (await req("GET", "/app/setup", { cookie: A })).headers.get("location") === "/app");
+  check("a second setup call changes nothing", (await req("POST", "/api/setup", { cookie: A, body: { registered: false, declare: true } })).json?.next === "/app" && row(A).msme_udyam === "UDYAM-GJ-05-0001234");
+  check("and Claude works", !(await mcpA("list_invoices")).json.result.isError);
+  const st = await req("GET", "/app/settings", { cookie: A });
+  check("Settings shows what was declared, and when", st.text.includes("Declared on") && st.text.includes("belongs to this business") && scriptsParse(st.text) === true);
+
+  check("changing the details needs a fresh declaration", (await req("POST", "/api/settings/msme", { cookie: A, body: { msme_udyam: "UDYAM-GJ-05-0001234", msme_size: "small", msme_activity: "manufacturing" } })).status === 400 && row(A).msme_size === "micro");
+  const firstDecl = row(A).msme_declared_at;
+  check("saving the same details doesn't ask again", (await req("POST", "/api/settings/msme", { cookie: A, body: { msme_udyam: "UDYAM-GJ-05-0001234", msme_size: "micro", msme_activity: "manufacturing" } })).json?.covered === true && row(A).msme_declared_at === firstDecl);
+  await req("POST", "/api/settings/msme", { cookie: A, body: { msme_udyam: "UDYAM-GJ-05-0001234", msme_size: "small", msme_activity: "manufacturing", declare: true } });
+  check("re-declared with the new size", row(A).msme_size === "small" && row(A).msme_declaration.includes("a small enterprise"));
+
+  const mk = (await mcpA("create_invoice", { client_name: "Dealer", client_email: "d@dealer.in", title: "Fabric", items: [{ description: "Cotton", unit_price: 5000 }], due_in_days: 30 })).json.result.content[0].text;
+  const num = mk.match(/INV-\d{4}/)[0];
+  await req("POST", `/api/invoices/${num}/send`, { cookie: A, body: {} });
+  const pub = sqlite.prepare("SELECT public_id FROM invoices WHERE number = ? AND workspace_id = ?").get(num, ra.id).public_id;
+  check("pay page: number marked as declared, with a link to check it", (await req("GET", `/i/${pub}`)).text.includes("Registration number declared by Meera Textiles") && (await req("GET", `/i/${pub}`)).text.includes('href="https://udyamregistration.gov.in/"'));
+
+  check("'no' also needs the tick", (await req("POST", "/api/setup", { cookie: B, body: { registered: false, declare: false } })).status === 400 && !row(B).msme_answered_at);
+  await req("POST", "/api/setup", { cookie: B, body: { registered: false, declare: true } });
+  check("'not registered' is declared and remembered", !!row(B).msme_answered_at && row(B).msme_udyam === null && row(B).msme_declaration.includes("does not have a Udyam (MSME) registration"));
+  check("and the app opens", (await req("GET", "/app", { cookie: B })).status === 200);
+  check("the demo workspace has already answered", (await req("GET", "/app", { cookie: DEMO })).status === 200);
+  autoSetup = true;
+}
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

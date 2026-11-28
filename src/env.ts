@@ -21,6 +21,8 @@ export interface Env {
   SMTP_PASS?: string;
   SMTP_HOST?: string;
   SMTP_PORT?: string;
+  /** RBI bank rate in percent, for MSMED Act late-payment interest (3x this, compounded monthly). Default 5.75. */
+  RBI_BANK_RATE?: string;
 }
 
 export interface Workspace {
@@ -37,6 +39,12 @@ export interface Workspace {
   gmail_refresh_token?: string | null;
   gmail_connected_at?: string | null;
   email_verified?: number;
+  msme_udyam?: string | null;
+  msme_size?: string | null;
+  msme_activity?: string | null;
+  msme_answered_at?: string | null;
+  msme_declared_at?: string | null;
+  msme_declaration?: string | null;
 }
 
 /** Fixed key for the reviewer demo workspace (seed/demo.sql). Emails here are always simulated. */

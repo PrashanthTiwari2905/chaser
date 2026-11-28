@@ -5,9 +5,16 @@ import { one, many, run, type InvoiceRow, type ReminderRow } from "../db";
 import { nowISO, todayIST } from "./dates";
 import { sendEmail, type EmailResult } from "./email";
 import { invoiceEmail, renderEmail, type RenderedEmail } from "./templates";
+import { msmeInfo, msmeEmailNote } from "./msme";
 import { UserError, loadInvoice, eventStmt, eventDetail, type Actor } from "./invoices";
 
 export const payLink = (base: string, inv: Pick<InvoiceRow, "public_id">) => `${base}/i/${inv.public_id}`;
+
+/** The MSME paragraph for this invoice's emails, or null if the seller isn't a covered MSME. */
+function legalNote(env: Env, ws: Workspace, inv: InvoiceRow): string | null {
+  const m = msmeInfo(env, ws, inv);
+  return m ? msmeEmailNote(m, ws.sender_name) : null;
+}
 
 function emailEventExtra(to: string, mail: RenderedEmail, res: EmailResult) {
   return { email: { to, subject: mail.subject, text: mail.text, simulated: res.simulated } };
@@ -23,7 +30,7 @@ export async function sendInvoice(env: Env, ws: Workspace, rawNumber: string, ba
   const claim = await run(env.DB, "UPDATE invoices SET status = 'sent', sent_at = ?, updated_at = ? WHERE id = ? AND status = 'draft'", now, now, inv.id);
   if (claim.meta.changes !== 1) throw new UserError(`${inv.number} is already being sent.`);
 
-  const mail = invoiceEmail(inv, ws, payLink(base, inv));
+  const mail = invoiceEmail(inv, ws, payLink(base, inv), legalNote(env, ws, inv));
   const res = await sendEmail(env, ws, { to: inv.client_email, ...mail });
   if (!res.ok) {
     await env.DB.batch([
@@ -48,7 +55,7 @@ async function deliverReminder(env: Env, ws: Workspace, inv: InvoiceRow, rem: Re
     rem.id,
   );
   if (claim.meta.changes !== 1) return { ok: false as const, claimed: false as const };
-  const mail = renderEmail(rem.subject, rem.body, inv, ws, payLink(base, inv));
+  const mail = renderEmail(rem.subject, rem.body, inv, ws, payLink(base, inv), legalNote(env, ws, inv));
   const res = await sendEmail(env, ws, { to: inv.client_email!, ...mail });
   if (!res.ok) {
     await env.DB.batch([

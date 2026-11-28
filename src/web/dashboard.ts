@@ -4,6 +4,14 @@ import type { InvoiceSummary } from "../services/invoices";
 import { formatINR } from "../services/money";
 import { fmtDate, todayIST, daysBetween } from "../services/dates";
 import { page, escape, jsonForScript } from "./layout";
+import type { MsmeInfo } from "../services/msme";
+
+/** Small line under the due date for MSME sellers: the legal date, or the interest once it has passed. */
+function legalHint(r: InvoiceSummary, m: MsmeInfo | null): { text: string; late: boolean } | null {
+  if (!m || r.status !== "sent") return null;
+  if (m.late) return { text: `≈ ${formatINR(m.interestPaise)} interest`, late: true };
+  return { text: m.daysLeft === 0 ? "legal date today" : `legal date ${m.daysLeft <= 14 ? `in ${m.daysLeft}d` : fmtDate(m.deadline).split(" ").slice(0, 2).join(" ")}`, late: false };
+}
 
 export const EXAMPLE_PROMPT =
   "Create an invoice for Acme Corp, ₹85,000 for April design work, due in 15 days, with three reminders that get firmer.";
@@ -17,9 +25,10 @@ function dueHint(r: InvoiceSummary, today: string): string {
 }
 
 /** Shape sent to the browser (formatted server-side so the client script stays tiny). */
-export function rowsForClient(rows: InvoiceSummary[]) {
+export function rowsForClient(rows: InvoiceSummary[], msme: (r: InvoiceSummary) => MsmeInfo | null = () => null) {
   const today = todayIST();
   return rows.map((r) => ({
+    legal: legalHint(r, msme(r)),
     number: r.number,
     client: r.client_name,
     title: r.title,
@@ -50,7 +59,7 @@ export function statsForClient(s: Record<string, number>) {
   };
 }
 
-export function dashboardPage(ws: Workspace, mcpUrl: string, rows: InvoiceSummary[], stats: Record<string, number>, emailHint = false): string {
+export function dashboardPage(ws: Workspace, mcpUrl: string, rows: InvoiceSummary[], stats: Record<string, number>, emailHint = false, msme: (r: InvoiceSummary) => MsmeInfo | null = () => null): string {
   const empty = rows.length === 0;
   const body = `
 <div class="dash-head"><div><h1>Invoices</h1><p class="muted" style="margin-top:6px">Ask Claude for one. It lands here as a draft, and nothing is sent until you say so.</p></div>
@@ -63,7 +72,7 @@ ${emailHint ? `<div class="banner banner-warn" style="margin-bottom:24px"><div s
   <summary><span class="label">Claude connector</span><span class="muted small hide-sm">Paste this address into Claude once. After that, just ask.</span><span class="toggle small">How to connect</span></summary>
   <div class="connect-body">
     <div class="copy"><input id="mcp-url" readonly value="${escape(mcpUrl)}" onclick="this.select()" aria-label="Your connector URL"><button class="btn" type="button" data-copy="mcp-url">Copy</button></div>
-    <p class="small faint" style="margin-top:6px">Treat it like a password. Anyone with it can create drafts in your workspace.</p>
+    <p class="small faint" style="margin-top:6px">This address belongs to <b style="font-weight:500">${escape(ws.email)}</b> and never changes, so you add it to Claude only once. Signing in with a different email opens a different workspace with its own address. Treat it like a password: anyone with it can create drafts here.</p>
     <ol class="steps">
       <li>In Claude, open <b>Settings</b>, then <b>Connectors</b>, then <b>Add custom connector</b>.</li>
       <li>Name it <b>Chaser</b>, paste the address above, and save. No sign-in is needed.</li>
@@ -116,7 +125,7 @@ tr.fresh td{animation:fresh 4s ease-out}@keyframes fresh{0%{background:var(--war
 </style>`;
 
   const script = `
-var state={rows:${jsonForScript(rowsForClient(rows))},stats:${jsonForScript(statsForClient(stats))},tab:'all',seen:null,fresh:{}};
+var state={rows:${jsonForScript(rowsForClient(rows, msme))},stats:${jsonForScript(statsForClient(stats))},tab:'all',seen:null,fresh:{}};
 var EXAMPLE=${jsonForScript(EXAMPLE_PROMPT)};
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function pl(n,w){return n+' '+w+(n===1?'':'s')}
@@ -139,7 +148,7 @@ el.innerHTML='<table><thead><tr><th>No.</th><th>Client</th><th class="col-due">D
 rows.map(function(r){var href='/app/invoices/'+encodeURIComponent(r.number);return '<tr class="inv'+(state.fresh[r.number]?' fresh':'')+'" data-href="'+href+'" tabindex="0">'+
 '<td style="white-space:nowrap"><a href="'+href+'" class="inv-no">'+esc(r.number)+'</a>'+(state.fresh[r.number]?'<span class="newtag">NEW</span>':'')+'</td>'+
 '<td><div style="font-weight:500">'+esc(r.client)+'</div><div class="faint small" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r.title)+'</div></td>'+
-'<td class="col-due small"><div>'+esc(r.due)+'</div><div class="'+(r.status==='overdue'?'late':'faint')+'">'+esc(r.dueHint)+'</div></td>'+
+'<td class="col-due small"><div>'+esc(r.due)+'</div><div class="'+(r.status==='overdue'?'late':'faint')+'">'+esc(r.dueHint)+'</div>'+(r.legal?'<div class="'+(r.legal.late?'late':'faint')+'" title="MSME: legal pay-by date under the MSMED Act and Section 43B(h)">'+esc(r.legal.text)+'</div>':'')+'</td>'+
 '<td><span class="chip chip-'+esc(r.status)+'">'+esc(r.label)+'</span>'+(r.claimed?' <span class="chip chip-claim" title="The client pressed I\\'ve paid on the pay page">Client says paid</span>':'')+(r.views&&r.status!=='paid'?'<div class="faint small" style="margin-top:4px">Opened '+pl(r.views,'time')+'</div>':'')+'</td>'+
 '<td class="col-rem small">'+pips(r)+'</td>'+
 '<td class="right amt">'+esc(r.total)+'</td></tr>'}).join('')+'</tbody></table>'}

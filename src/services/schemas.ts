@@ -10,6 +10,8 @@ const ymd = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Use the format YYYY-MM-DD");
 
 const emailOrBlank = z.union([z.email().max(254), z.literal("")]);
+const UPI_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
+const upiOrBlank = z.union([z.literal(""), z.string().trim().regex(UPI_RE, "UPI id looks like name@bank")]);
 
 export const ItemSchema = z.object({
   description: z.string().trim().min(1).max(500).describe('What was delivered, e.g. "Brand identity design, April 2026".'),
@@ -49,6 +51,9 @@ const fields = {
   due_date: ymd.optional().describe("Due date as YYYY-MM-DD. Use this OR due_in_days."),
   issue_date: ymd.optional().describe("YYYY-MM-DD. Defaults to today (India time)."),
   notes: z.string().trim().max(2000).optional().describe("Payment terms or a note shown on the invoice, e.g. bank details, GSTIN, late fee."),
+  upi_id: upiOrBlank
+    .optional()
+    .describe('UPI id to collect THIS invoice into, e.g. "studio@okicici", when the user names a specific account. Leave it out to use the default UPI id from Settings. Never guess one.'),
   reminders: z
     .array(ReminderSchema)
     .max(10)
@@ -77,6 +82,7 @@ export const UpdateInvoiceSchema = z.object({
   due_date: fields.due_date,
   issue_date: fields.issue_date,
   notes: z.string().trim().max(2000).nullable().optional().describe('Replaces the notes. Pass "" to clear.'),
+  upi_id: upiOrBlank.nullable().optional().describe('UPI id for this invoice only. Pass "" to go back to the default UPI id from Settings.'),
   reminders: z
     .array(ReminderSchema)
     .max(10)

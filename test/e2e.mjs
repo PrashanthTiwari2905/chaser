@@ -47,6 +47,7 @@ sqlite.exec(readFileSync(path.join(root, "migrations/0003_login_codes.sql"), "ut
 sqlite.exec(readFileSync(path.join(root, "migrations/0004_msme.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0005_msme_declaration.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "migrations/0006_claude_send.sql"), "utf8"));
+sqlite.exec(readFileSync(path.join(root, "migrations/0007_invoice_upi.sql"), "utf8"));
 sqlite.exec(readFileSync(path.join(root, "seed/demo.sql"), "utf8"));
 
 const env = { DB, APP_URL: "https://chaser.test.workers.dev", EMAIL_FROM: "Chaser <onboarding@resend.dev>" };
@@ -585,7 +586,7 @@ console.log("\nClaude saves business details (update_settings)");
   const mc = async (name, args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json.result;
 
   const d = await mc("create_invoice", { client_name: "Acme", title: "Work", items: [{ description: "x", unit_price: 100 }], due_in_days: 7 });
-  check("no UPI id yet: Claude is told to ask for it", d.content[0].text.includes("no UPI id saved") && d.content[0].text.includes("update_settings"));
+  check("no UPI id yet: Claude is told to ask which one to use", d.content[0].text.includes("No UPI id is set") && d.content[0].text.includes("update_settings") && d.content[0].text.includes("upi_id"));
   const u = await mc("update_settings", { upi_id: "devstudio@okhdfc" });
   check("Claude saves the UPI id", !u.isError && row().upi_id === "devstudio@okhdfc" && u.content[0].text.includes("Saved: UPI id"), u.content[0].text);
   check("pay page now has the QR for that UPI id", (await req("GET", `/i/${sqlite.prepare("SELECT public_id FROM invoices WHERE workspace_id = ?").get(row().id).public_id}`, { cookie: T })).text.includes("pa=devstudio%40okhdfc"));
@@ -688,6 +689,33 @@ console.log("\nOpt-in: Claude sends only when the owner switches it on");
   check("Claude can nudge now with send_reminder", !rm.isError && rm.content[0].text.includes("Subject:"), rm.content[0].text);
   await req("POST", "/api/settings/claude-send", { cookie: T, body: { enabled: false } });
   check("switched off again: send_reminder refuses", (await mc("send_reminder", { invoice_number: num, confirm_client_email: "pay@orbit.in" })).isError === true && row().claude_can_send === 0);
+}
+
+console.log("\nUPI id per invoice (default from Settings)");
+{
+  const T = "PerInvoiceUpiToken00000000000001";
+  sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES ('Rao & Co', 'rao@co.in', ?, 'Rao & Co', 'raoco@okhdfc', ?)").run(T, new Date().toISOString());
+  const mc = async (name, args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })).json.result;
+  const wsId = sqlite.prepare("SELECT id FROM workspaces WHERE token = ?").get(T).id;
+  const inv = (n) => sqlite.prepare("SELECT * FROM invoices WHERE number = ? AND workspace_id = ?").get(n, wsId);
+  const base = { client_name: "Client", client_email: "c@client.in", title: "Work", items: [{ description: "x", unit_price: 1000 }], due_in_days: 7 };
+
+  const a = await mc("create_invoice", base);
+  const na = a.content[0].text.match(/INV-\d{4}/)[0];
+  check("no UPI named: invoice uses the default", inv(na).upi_id === null && a.content[0].text.includes("raoco@okhdfc (default from Settings)"));
+  const b = await mc("create_invoice", { ...base, upi_id: "raoco.current@okicici" });
+  const nb = b.content[0].text.match(/INV-\d{4}/)[0];
+  check("UPI named for this invoice: saved on it", inv(nb).upi_id === "raoco.current@okicici" && b.content[0].text.includes("raoco.current@okicici (this invoice only)"));
+  const pb = await req("GET", `/i/${inv(nb).public_id}`, { cookie: T });
+  check("its pay page QR and UPI link use that account", pb.text.includes("pa=raoco.current%40okicici") && !pb.text.includes("pa=raoco%40okhdfc"));
+  check("the other invoice's pay page uses the default", (await req("GET", `/i/${inv(na).public_id}`, { cookie: T })).text.includes("pa=raoco%40okhdfc"));
+  check("a bad UPI id on an invoice is refused", (await mc("create_invoice", { ...base, upi_id: "nope" })).isError === true);
+  await mc("update_invoice", { invoice_number: nb, upi_id: "" });
+  check("update_invoice with \"\" goes back to the default", inv(nb).upi_id === null);
+  const ed = await req("GET", `/app/invoices/${na}`, { cookie: T });
+  check("invoice page has a UPI field showing the default", ed.text.includes("UPI id for this invoice") && ed.text.includes('"defaultUpi":"raoco@okhdfc"') && scriptsParse(ed.text) === true);
+  const save = await req("POST", `/api/invoices/${na}`, { cookie: T, body: { upi_id: "raoco.alt@ybl" } });
+  check("owner can set it from the invoice page", save.json?.ok !== false && inv(na).upi_id === "raoco.alt@ybl", save.text);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

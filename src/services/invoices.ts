@@ -119,9 +119,9 @@ export async function createInvoice(env: Env, ws: Workspace, input: CreateInvoic
 
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO invoices (workspace_id, number, public_id, client_name, client_email, title, notes, issue_date, due_date, status, total_paise, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`,
-    ).bind(ws.id, number, publicId, input.client_name, input.client_email || null, input.title, input.notes || null, issue, due, totalOf(input.items), now, now),
+      `INSERT INTO invoices (workspace_id, number, public_id, client_name, client_email, title, notes, issue_date, due_date, status, total_paise, created_at, updated_at, upi_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+    ).bind(ws.id, number, publicId, input.client_name, input.client_email || null, input.title, input.notes || null, issue, due, totalOf(input.items), now, now, input.upi_id || null),
     ...itemStmts(env, { publicId }, input.items),
     ...reminderStmts(env, { publicId }, reminders, due),
     env.DB.prepare("INSERT INTO events (invoice_id, type, detail, created_at) VALUES ((SELECT id FROM invoices WHERE public_id = ?), 'created', ?, ?)").bind(
@@ -170,6 +170,7 @@ export async function updateInvoice(env: Env, ws: Workspace, input: UpdateInvoic
   if (input.client_email !== undefined) field("client_email", "client email", input.client_email || null);
   field("title", "title", input.title);
   if (input.notes !== undefined) field("notes", "notes", input.notes || null);
+  if (input.upi_id !== undefined) field("upi_id", "UPI id", input.upi_id || null);
 
   const issue = input.issue_date ?? inv.issue_date;
   const due = input.due_date ?? (input.due_in_days !== undefined ? addDays(issue, input.due_in_days) : inv.due_date);

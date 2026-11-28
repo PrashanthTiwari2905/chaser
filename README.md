@@ -75,14 +75,14 @@ The demo never delivers email. To see real delivery:
 
 | MCP tool | What it does |
 |---|---|
-| `create_invoice` | Creates a **draft**, with line items and a reminder sequence that Claude writes in the user's voice |
+| `create_invoice` | Creates a **draft**, with line items and a reminder sequence that Claude writes in the user's voice. Takes an optional `upi_id` when the user names the account this invoice should be paid into; otherwise the default UPI id is used |
 | `update_invoice` | Edits a draft or sent invoice. Changing the due date reschedules pending reminders |
 | `list_invoices` | Lists invoices, filtered by draft, sent, viewed, overdue, paid or cancelled |
 | `get_invoice` | Full detail: views, reminders sent and pending, recent activity, and whether the client says they've paid |
 | `mark_paid` | Marks an invoice paid and cancels its pending reminders. Safe to repeat |
 | `send_invoice` | **Opt-in, off by default.** Emails a draft to its client once the owner has switched on "Let Claude send for me". Claude must pass the client email the user confirmed, and Chaser refuses if it doesn't match |
 | `send_reminder` | **Opt-in, off by default.** Sends the next reminder right away, under the same switch and check |
-| `update_settings` | Saves business details the owner tells Claude: business name, the name clients see, and **UPI id**. Never the login email or the MSME registration, which needs the owner's own declaration |
+| `update_settings` | Saves business details the owner tells Claude: business name, the name clients see, and the **default UPI id**. Never the login email or the MSME registration, which needs the owner's own declaration |
 
 **Human in the loop, by default.** Out of the box, Claude can draft, edit, read, mark paid and save business details, but **only a person pressing Send** can email a client, exactly as the spec requires. If you ask Claude to send, it gives you the review link. After you press Send once, every reminder goes out on its own schedule.
 
@@ -327,6 +327,7 @@ erDiagram
         text public_id UK "pay page id"
         text client_name
         text client_email
+        text upi_id "this invoice only; null = default"
         text status "draft sent paid cancelled"
         int total_paise
         text issue_date "IST YYYY-MM-DD"
@@ -369,7 +370,7 @@ erDiagram
 **Conventions:**
 - **Money:** whole **paise**, so there's no floating-point rounding; shown with `Intl` en-IN, for example ₹1,25,000.
 - **Dates:** calendar dates are **IST** `YYYY-MM-DD`; timestamps are ISO UTC.
-- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, `0003_login_codes.sql` adds email codes and `email_verified`, `0004_msme.sql` adds the MSME columns, `0005_msme_declaration.sql` adds the one-time setup and declaration record, and `0006_claude_send.sql` adds the opt-in switch for Claude sending.
+- **Migrations:** `0001_init.sql` holds the core schema, `0002_google.sql` adds Google and Gmail, `0003_login_codes.sql` adds email codes and `email_verified`, `0004_msme.sql` adds the MSME columns, `0005_msme_declaration.sql` adds the one-time setup and declaration record, `0006_claude_send.sql` adds the opt-in switch for Claude sending, and `0007_invoice_upi.sql` lets each invoice carry its own UPI id.
 
 ---
 
@@ -456,10 +457,10 @@ src/
     publicPage.ts     Client invoice and UPI pay page, SVG QR
     settings.ts       Business details, connector, email status
     legal.ts          Privacy policy and terms
-migrations/           0001 core, 0002 Google, 0003 login codes, 0004 MSME, 0005 MSME declaration, 0006 Claude sending switch
+migrations/           0001 core, 0002 Google, 0003 login codes, 0004 MSME, 0005 MSME declaration, 0006 Claude sending switch, 0007 per-invoice UPI id
 seed/demo.sql         Reviewer demo workspace (relative dates, safe to re-run)
 test/
-  e2e.mjs             220 end-to-end checks
+  e2e.mjs             228 end-to-end checks
   fakeD1.mjs          D1 on node:sqlite, Worker bundler, Node socket stand-in
   local-server.mjs    Runs the real Worker at localhost:8787
   fake-claude.mjs     Sends Claude's exact MCP calls to the local server
@@ -501,7 +502,7 @@ Links in emails sent from your laptop point to `localhost`, so they only open on
 ## Tests
 
 ```bash
-npm test        # 220 checks, about 5 seconds, no network
+npm test        # 228 checks, about 5 seconds, no network
 ```
 
 The suite bundles the real Worker with esbuild and runs it in Node against an in-memory D1. It stands in fake Google (OAuth, Gmail API, revoke) and a fake SMTP server, so every flow runs end to end without real credentials. It covers:
@@ -528,7 +529,7 @@ npm run db:migrate                          # 0001 core schema
 npm run db:migrate:google                   # 0002 Google + Gmail columns
 npm run db:migrate:codes                    # 0003 email login codes
 npm run db:migrate:msme                     # 0004 + 0005 MSME protection and declaration (run before the seed)
-npm run db:migrate:send                     # 0006 opt-in "Let Claude send for me"
+npm run db:migrate:send                     # 0006 opt-in "Let Claude send for me", 0007 per-invoice UPI id
 npm run db:seed                             # reviewer demo workspace
 # set APP_URL (and the other [vars]) in wrangler.toml
 npx wrangler secret put SMTP_PASS           # Gmail app password (real email)

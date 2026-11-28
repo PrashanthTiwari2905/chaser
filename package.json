@@ -10,7 +10,7 @@
     "db:migrate:google": "wrangler d1 execute chaser-db --remote --file=migrations/0002_google.sql",
     "db:migrate:codes": "wrangler d1 execute chaser-db --remote --file=migrations/0003_login_codes.sql",
     "db:migrate:msme": "wrangler d1 execute chaser-db --remote --file=migrations/0004_msme.sql && wrangler d1 execute chaser-db --remote --file=migrations/0005_msme_declaration.sql",
-    "db:migrate:send": "wrangler d1 execute chaser-db --remote --file=migrations/0006_claude_send.sql",
+    "db:migrate:send": "wrangler d1 execute chaser-db --remote --file=migrations/0006_claude_send.sql && wrangler d1 execute chaser-db --remote --file=migrations/0007_invoice_upi.sql",
     "db:seed": "wrangler d1 execute chaser-db --remote --file=seed/demo.sql",
     "test": "node --no-warnings test/e2e.mjs",
     "local": "node --no-warnings test/local-server.mjs",

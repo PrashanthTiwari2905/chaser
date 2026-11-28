@@ -80,7 +80,7 @@ ${n ? `<div class="banner banner-${n[0]}" role="status" style="margin-bottom:24p
   <div class="grid2 field"><div><label for="s-name">Workspace name</label><input id="s-name" name="name" required maxlength="120" value="${escape(ws.name)}"></div>
   <div><label for="s-sender">Name clients see</label><input id="s-sender" name="sender_name" required maxlength="120" value="${escape(ws.sender_name)}"></div></div>
   <div class="grid2 field"><div><label for="s-email">Your email</label><input id="s-email" name="email" type="email" required value="${escape(ws.email)}"><div class="hint small faint" style="margin-top:6px">Client replies come here.</div></div>
-  <div><label for="s-upi">UPI id</label><input id="s-upi" name="upi_id" maxlength="120" placeholder="name@okhdfc" autocapitalize="off" value="${escape(ws.upi_id ?? "")}"><div class="hint small faint" style="margin-top:6px">Adds a scan-to-pay QR to every pay page.</div></div></div>
+  <div><label for="s-upi">Default UPI id</label><input id="s-upi" name="upi_id" maxlength="120" placeholder="name@okhdfc" autocapitalize="off" value="${escape(ws.upi_id ?? "")}"><div class="hint small faint" style="margin-top:6px">Used on every pay page unless an invoice has its own.</div></div></div>
   <div class="row" style="margin-top:22px"><button class="btn btn-primary" type="submit">Save</button><span class="small" id="s-msg" role="status"></span></div>
 </div></form>
 

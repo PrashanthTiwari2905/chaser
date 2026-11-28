@@ -25,8 +25,8 @@ export const SERVER_INSTRUCTIONS =
   "amount or due date, ask before creating. After creating, give the user the review link. Never send unless the user asks you to: " +
   "if they ask you to send an invoice or nudge a client, first confirm the invoice number, amount and client email with them, then call send_invoice or " +
   "send_reminder. These work only if the owner has switched on \"Let Claude send for me\" in Settings; if it's off, the tool explains how the user can send. " +
-  "Once an invoice is sent, reminders go out automatically on schedule. When the user tells you their UPI id " +
-  "or business name, save it with update_settings. An MSME (Udyam) registration needs the owner's own declaration, so send them to Settings for that.";
+  "Once an invoice is sent, reminders go out automatically on schedule. When the user names a UPI id for one invoice, " +
+  "pass it as upi_id on that invoice; when they give their usual UPI id or business name, save it with update_settings. An MSME (Udyam) registration needs the owner's own declaration, so send them to Settings for that.";
 
 type RpcId = string | number | null;
 interface RpcMessage {

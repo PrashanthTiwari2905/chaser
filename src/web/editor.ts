@@ -52,6 +52,7 @@ export function editorState(d: InvoiceDetail, publicUrl: string, simulatedEmail:
     clientEmail: inv.client_email ?? "",
     title: inv.title,
     notes: inv.notes ?? "",
+    upiId: inv.upi_id ?? "",
     issueDate: inv.issue_date,
     dueDate: inv.due_date,
     total: formatINR(inv.total_paise),
@@ -135,7 +136,7 @@ const STYLE = `<style>
 </style>`;
 
 export function editorPage(ws: Workspace, d: InvoiceDetail, publicUrl: string, simulatedEmail: boolean, msme: MsmeInfo | null = null): string {
-  const state = editorState(d, publicUrl, simulatedEmail, msme, !ws.msme_udyam);
+  const state = { ...editorState(d, publicUrl, simulatedEmail, msme, !ws.msme_udyam), defaultUpi: ws.upi_id ?? "" };
   const body = `
 <a class="back" href="/app">← All invoices</a>
 <div class="ed-head"><div><p class="label">${escape(d.invoice.number)}</p><h1 style="margin-top:8px">${escape(d.invoice.client_name)}</h1>

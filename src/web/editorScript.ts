@@ -16,7 +16,7 @@ function addDays(ymd,n){var d=new Date(ymd+'T00:00:00Z');if(isNaN(d)||!isFinite(
 function fmtD(ymd){if(!/^\d{4}-\d{2}-\d{2}$/.test(ymd||''))return '';var p=ymd.split('-');return Number(p[2])+' '+MON[Number(p[1])-1]+' '+p[0]}
 function offLabel(n){if(n===0)return 'on the due date';var a=Math.abs(n);return a+' day'+(a===1?'':'s')+' '+(n<0?'before':'after')+' due'}
 function dis(){return S.editable?'':' disabled'}
-function snapshot(){return JSON.stringify({a:S.clientName,b:S.clientEmail,c:S.title,d:S.notes,e:S.issueDate,f:S.dueDate,g:S.items,h:S.reminders.filter(function(r){return !r.locked})})}
+function snapshot(){return JSON.stringify({a:S.clientName,b:S.clientEmail,c:S.title,d:S.notes,u:S.upiId,e:S.issueDate,f:S.dueDate,g:S.items,h:S.reminders.filter(function(r){return !r.locked})})}
 var ORIG=snapshot();var dirty=false;
 function markDirty(){dirty=snapshot()!==ORIG;document.getElementById('savebar').classList.toggle('show',dirty&&S.editable)}
 window.addEventListener('beforeunload',function(e){if(dirty){e.preventDefault();e.returnValue=''}});
@@ -70,7 +70,8 @@ h+='<section class="sec"><div class="sec-h"><h2>Bill to</h2></div><div class="gr
 '<div><label for="f-ce">Client email</label><input id="f-ce" type="email" data-f="clientEmail" placeholder="accounts@client.com" value="'+esc(S.clientEmail)+'"'+dis()+'><div class="hint">The invoice and every reminder go to this address.</div></div></div></section>';
 h+='<section class="sec"><div class="sec-h"><h2>Details</h2></div><div class="field"><label for="f-t">What it\'s for</label><input id="f-t" data-f="title" value="'+esc(S.title)+'"'+dis()+'></div>'+
 '<div class="grid2 field"><div><label for="f-i">Issued</label><input id="f-i" type="date" data-f="issueDate" value="'+esc(S.issueDate)+'"'+dis()+'></div><div><label for="f-d">Due</label><input id="f-d" type="date" data-f="dueDate" value="'+esc(S.dueDate)+'"'+dis()+'></div></div>'+
-'<div class="field"><label for="f-n">Notes printed on the invoice</label><textarea id="f-n" rows="3" data-f="notes" placeholder="Payment terms, GSTIN, bank details"'+dis()+'>'+esc(S.notes)+'</textarea></div></section>';
+'<div class="field"><label for="f-n">Notes printed on the invoice</label><textarea id="f-n" rows="3" data-f="notes" placeholder="Payment terms, GSTIN, bank details"'+dis()+'>'+esc(S.notes)+'</textarea></div>'+
+'<div class="field"><label for="f-u">UPI id for this invoice</label><input id="f-u" data-f="upiId" autocapitalize="off" spellcheck="false" placeholder="'+esc(S.defaultUpi?S.defaultUpi+' (default)':'name@okhdfc')+'" value="'+esc(S.upiId)+'"'+dis()+'><div class="hint">'+(S.defaultUpi?'Leave empty to use your default, '+esc(S.defaultUpi)+'.':'No default UPI id yet. Add one in Settings, or set one here.')+'</div></div></section>';
 h+='<section class="sec"><div class="sec-h"><h2>Line items</h2></div><table class="items"><thead><tr><th>Description</th><th class="q">Qty</th><th class="p">Rate (₹)</th><th class="a">Amount</th><th class="x"></th></tr></thead><tbody>'+
 S.items.map(itemRow).join('')+'</tbody></table>'+(S.editable&&S.items.length<50?'<button class="btn btn-sm btn-ghost" style="margin-top:6px;padding-left:0" data-act="add-item">+ Add a line</button>':'')+
 '<div class="totalrow"><span class="muted">Total due</span><b class="num" id="total">'+inr(totalP())+'</b></div></section>';
@@ -130,7 +131,7 @@ document.addEventListener('change',function(e){if(e.target.dataset.rem!==undefin
 
 function post(path,body){return fetch(API+path,{method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(body||{})})
 .then(function(r){return r.json().catch(function(){return{error:'Unexpected response ('+r.status+')'}}).then(function(d){if(!r.ok||d.error)throw new Error(d.error||'Request failed');return d})})}
-function payload(){return{client_name:S.clientName,client_email:S.clientEmail.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff]/g,''),title:S.title,notes:S.notes,issue_date:S.issueDate,due_date:S.dueDate,
+function payload(){return{client_name:S.clientName,client_email:S.clientEmail.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff]/g,''),title:S.title,notes:S.notes,upi_id:String(S.upiId||'').trim(),issue_date:S.issueDate,due_date:S.dueDate,
 items:S.items.map(function(it){return{description:String(it.description).trim(),quantity:Number(it.quantity),unit_price:Number(it.unit_price)}}),
 reminders:S.reminders.filter(function(r){return !r.locked}).map(function(r){return{days_from_due:parseInt(r.days_from_due,10),tone:r.tone,subject:r.subject,body:r.body}})}}
 function check(){for(var i=0;i<S.items.length;i++){var it=S.items[i];if(!String(it.description).trim())return 'Line '+(i+1)+' needs a description.';

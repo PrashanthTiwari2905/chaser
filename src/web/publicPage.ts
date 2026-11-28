@@ -20,9 +20,12 @@ export function qrSvg(data: string, size = 200): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}" width="${size}" height="${size}" shape-rendering="crispEdges" role="img" aria-label="UPI payment QR code"><rect width="${vb}" height="${vb}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
 }
 
+/** The UPI id this invoice is paid into: its own, or the workspace default. */
+export const upiFor = (ws: Workspace, inv: InvoiceRow): string | null => inv.upi_id || ws.upi_id || null;
+
 export function upiLink(ws: Workspace, inv: InvoiceRow): string {
   const q = [
-    `pa=${encodeURIComponent(ws.upi_id ?? "")}`,
+    `pa=${encodeURIComponent(upiFor(ws, inv) ?? "")}`,
     `pn=${encodeURIComponent(ws.sender_name)}`,
     `am=${rupeesPlain(inv.total_paise)}`,
     `cu=INR`,
@@ -110,7 +113,7 @@ function legalBlock(ws: Workspace, inv: InvoiceRow, m: MsmeInfo | null | undefin
 export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opts: { ownerPreview: boolean; msme?: MsmeInfo | null }): string {
   const rb = ribbon(inv);
   const payable = inv.status === "sent" || (opts.ownerPreview && inv.status === "draft");
-  const showUpi = payable && inv.currency === "INR" && !!ws.upi_id;
+  const showUpi = payable && inv.currency === "INR" && !!upiFor(ws, inv);
   const link = showUpi ? upiLink(ws, inv) : "";
   const claimed = !!inv.client_claimed_paid_at && inv.status === "sent";
   const stamp =
@@ -134,7 +137,7 @@ export function publicPage(ws: Workspace, inv: InvoiceRow, items: ItemRow[], opt
       ? `<div class="pay"><div class="qr">${qrSvg(link)}</div><div>
       <p class="muted">Scan the code with any UPI app. On your phone, tap the button and the amount is filled in for you.</p>
       <a class="btn btn-primary" style="margin-top:16px;height:44px;padding:0 20px" href="${escape(link)}">Open my UPI app</a>
-      <p class="small muted" style="margin-top:14px">UPI id <span class="mono" id="upi" style="color:var(--text)">${escape(ws.upi_id)}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p>
+      <p class="small muted" style="margin-top:14px">UPI id <span class="mono" id="upi" style="color:var(--text)">${escape(upiFor(ws, inv))}</span> <button class="btn btn-sm btn-ghost" data-copy="upi">Copy</button></p>
       <p class="apps">GPay · PhonePe · Paytm · BHIM · any bank app</p></div></div>`
       : `<p class="muted" style="margin-top:8px">Please pay using the details in the notes above, or reply to the email this came with.</p>`
   }

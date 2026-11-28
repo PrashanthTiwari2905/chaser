@@ -48,6 +48,8 @@ function describe(d: InvoiceDetail, base: string, full: boolean, ctx?: ToolCtx):
   L.push(`${inv.number} · ${inv.client_name}${inv.client_email ? ` <${inv.client_email}>` : " (no client email yet)"}`);
   L.push(`Title: ${inv.title}`);
   L.push(`Status: ${d.status.toUpperCase()}${inv.client_claimed_paid_at && inv.status === "sent" ? " (client says they have paid, awaiting your confirmation)" : ""}`);
+  const upi = inv.upi_id || ctx?.ws.upi_id;
+  L.push(`Paid into UPI: ${upi ? `${upi}${inv.upi_id ? " (this invoice only)" : " (default from Settings)"}` : "none set, so the pay page has no QR code"}`);
   L.push(`Total: ${formatINR(inv.total_paise)} · Issued ${fmtDate(inv.issue_date)} · Due ${fmtDate(inv.due_date)}${inv.status === "sent" ? ` (${dueWords(inv.due_date)})` : ""}`);
   if (inv.sent_at) L.push(`Sent: ${fmtDateTime(inv.sent_at)}`);
   if (inv.paid_at) L.push(`Paid: ${fmtDateTime(inv.paid_at)}`);
@@ -90,7 +92,7 @@ function settingsText(ws: Workspace, base: string): string {
     `Business name: ${ws.name}`,
     `Name clients see: ${ws.sender_name}`,
     `Email (replies and login, change it in Settings): ${ws.email}`,
-    `UPI id: ${ws.upi_id ?? "not set: pay pages have no QR code"}`,
+    `Default UPI id: ${ws.upi_id ?? "not set: invoices without their own UPI id have no QR code"}`,
     `MSME protection: ${msme}`,
     `Settings page: ${base}/app/settings`,
   ].join("\n");
@@ -116,6 +118,7 @@ export const TOOLS: Tool[] = [
     title: "Create draft invoice",
     description:
       "Create a DRAFT invoice with line items and a payment-reminder email sequence. Amounts are in rupees (major units). " +
+      "If the user says which UPI id this invoice should be paid into, pass it as upi_id; otherwise the default from Settings is used. " +
       "Write the reminders yourself: ideally 3, escalating friendly → polite → firm (→ final), each a complete ready-to-send email in the user's voice. " +
       "Nothing is emailed: the user must review and press Send in the Chaser dashboard. Returns the invoice number, schedule and review link.",
     schema: CreateInvoiceSchema,
@@ -123,7 +126,7 @@ export const TOOLS: Tool[] = [
     async run(ctx, args) {
       const { env, ws, base } = ctx;
       const d = await createInvoice(env, ws, args, "claude");
-      const upi = ws.upi_id ? "" : "\n\nThe user has no UPI id saved, so the pay page has no QR code. Ask for their UPI id and save it with update_settings.";
+      const upi = d.invoice.upi_id || ws.upi_id ? "" : "\n\nNo UPI id is set, so the pay page has no QR code. Ask the user which UPI id this invoice should be paid into: set it on this invoice with update_invoice (upi_id), or save a default with update_settings.";
       return `Created draft invoice ${d.invoice.number}.\n\n${describe(d, base, false, ctx)}\n\n${draftNote(ws)}${upi}`;
     },
   },
@@ -205,7 +208,7 @@ export const TOOLS: Tool[] = [
     name: "update_settings",
     title: "Update business details",
     description:
-      "Save the user's business details: business name, the name clients see, and UPI id (for the scan-to-pay QR on every pay page). " +
+      "Save the user's business details: business name, the name clients see, and the DEFAULT UPI id (used on every pay page unless an invoice has its own upi_id). " +
       "Pass only the fields the user actually told you; never guess a UPI id. The login email and the MSME (Udyam) registration can't be changed here: " +
       "the MSME registration needs the owner's own signed declaration, so send them to Settings for it. Sends nothing to anyone. Returns all saved settings.",
     schema: UpdateSettingsSchema,

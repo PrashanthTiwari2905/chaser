@@ -770,5 +770,29 @@ console.log("\n\"I've paid\" claims: UPI reference, and \"Not received\"");
   check("opted in: Claude can mark it not received", !on.isError && !inv().client_claimed_paid_at && on.content[0].text.includes("not received"), on.content[0].text);
 }
 
+console.log("\nDeleting invoices");
+{
+  const T = "DeleteTestToken00000000000000001", O = "DeleteOtherToken0000000000000001";
+  for (const [t, n] of [[T, "Del Co"], [O, "Other Co"]]) sqlite.prepare("INSERT INTO workspaces (name, email, token, sender_name, upi_id, created_at) VALUES (?, ?, ?, ?, 'del@okhdfc', ?)").run(n, `${t.slice(0, 6)}@x.in`, t, n, new Date().toISOString());
+  const wsId = sqlite.prepare("SELECT id FROM workspaces WHERE token = ?").get(T).id;
+  const mc = async (args) => (await req("POST", `/mcp/${T}`, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_invoice", arguments: args } } })).json.result.content[0].text.match(/INV-\d{4}/)[0];
+  const base = { client_name: "Zen", client_email: "z@zen.in", title: "T", items: [{ description: "x", unit_price: 500 }], due_in_days: 5 };
+  const draft = await mc(base), sent = await mc(base);
+  await req("POST", `/api/invoices/${sent}/send`, { cookie: T, body: {} });
+  const sentRow = sqlite.prepare("SELECT * FROM invoices WHERE number = ? AND workspace_id = ?").get(sent, wsId);
+  const ed = await req("GET", `/app/invoices/${sent}`, { cookie: T });
+  check("invoice page has a Delete button (two clicks)", ed.text.includes('data-act="delete"') && ed.text.includes("deletes it and its pay link") && scriptsParse(ed.text) === true);
+  check("another workspace can't delete it", (await req("POST", `/api/invoices/${sent}/delete`, { cookie: O, body: {} })).status === 400 && !!sqlite.prepare("SELECT id FROM invoices WHERE id = ?").get(sentRow.id));
+  const d1 = await req("POST", `/api/invoices/${draft}/delete`, { cookie: T, body: {} });
+  check("delete a draft", d1.json?.number === draft && !sqlite.prepare("SELECT id FROM invoices WHERE number = ? AND workspace_id = ?").get(draft, wsId));
+  const d2 = await req("POST", `/api/invoices/${sent}/delete`, { cookie: T, body: {} });
+  const left = (tbl) => sqlite.prepare(`SELECT COUNT(*) AS n FROM ${tbl} WHERE invoice_id = ?`).get(sentRow.id).n;
+  check("delete a sent invoice: items, reminders and history go too", d2.json?.number === sent && left("reminders") === 0 && left("invoice_items") === 0 && left("events") === 0);
+  check("its pay link stops working", (await req("GET", `/i/${sentRow.public_id}`)).status === 404);
+  check("it's gone from the dashboard and from Claude", !(await req("GET", "/api/invoices", { cookie: T })).json.invoices.some((r) => r.number === sent));
+  check("deleting twice: clear not-found message", (await req("POST", `/api/invoices/${sent}/delete`, { cookie: T, body: {} })).json?.error?.includes("not found"));
+  check("numbers aren't reused after a delete", (await mc(base)) === "INV-0003");
+}
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

@@ -90,6 +90,7 @@ function renderSide(){var st=S.status;var h='<div class="panel"><div class="row 
 if(S.rawStatus==='draft'){h+='<button class="btn btn-primary" data-act="send" data-arm="Send to '+esc(S.clientEmail||'client')+'?">Send invoice</button>'+(S.clientEmail?'':'<div class="hint" style="margin:-2px 0 4px">Add the client email first.</div>')+'<button class="btn" data-act="save">Save draft</button>'}
 if(S.rawStatus==='sent'){h+=(S.claimedAt?'<button class="btn btn-primary" data-act="paid">Confirm payment received</button><button class="btn btn-danger" data-act="notrec" data-arm="Click again: tell the client it hasn\'t arrived">Not received</button>':'')+'<button class="btn" data-act="remind">Send next reminder now</button>'+(S.claimedAt?'':'<button class="btn" data-act="paid" data-arm="Confirm: mark as paid?">Mark paid</button>')+'<button class="btn" data-act="save">Save changes</button>'}
 if(S.editable)h+='<button class="btn btn-ghost btn-danger" data-act="cancel" data-arm="Click again to cancel invoice">Cancel invoice</button>';
+h+='<button class="btn btn-ghost btn-danger" data-act="delete" data-arm="'+(S.rawStatus==='draft'?'Click again to delete for good':'Click again: deletes it and its pay link')+'">Delete invoice</button>';
 h+='<div class="err-inline" id="act-err" role="alert"></div></div></div>';
 if(S.msme){var m=S.msme;h+='<div class="panel"><span class="label">MSME protection</span><div style="margin-top:12px">'+
 '<div class="kv"><span>Legal pay-by date</span><span>'+esc(m.deadline)+'</span></div>'+
@@ -161,6 +162,7 @@ if(a==='send')p=(dirty?save():Promise.resolve()).then(function(){return post('/s
 if(a==='remind')p=(dirty?save():Promise.resolve()).then(function(){return post('/remind')}).then(function(d){done('Reminder sent'+(d.simulated?' (simulated)':'')+': '+d.subject)});
 if(a==='paid')p=post('/paid').then(function(){done('Marked paid. Reminders stopped.')});
 if(a==='notrec')p=post('/not-received').then(function(d){done(d.emailed?'Marked not received. The client was emailed'+(d.simulated?' (simulated)':'')+'.':'Marked not received. Reminders continue.')});
+if(a==='delete')p=post('/delete').then(function(d){try{sessionStorage.setItem('flash',d.number+' deleted')}catch(e){}dirty=false;location.href='/app'});
 if(a==='cancel')p=post('/cancel').then(function(){done('Invoice cancelled')});
 if(p)p.catch(function(err){busy(b,false);b.classList.remove('armed');if(b.dataset.orig)b.textContent=b.dataset.orig;showErr(err.message)})});
 

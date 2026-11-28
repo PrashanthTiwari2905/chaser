@@ -7,7 +7,7 @@ import { nowISO } from "./services/dates";
 import { normalizeUdyam, bankRate, msmeInfo, setupDone, declarationText, notRegisteredText } from "./services/msme";
 import { setupPage } from "./web/setup";
 import { UpdateInvoiceSchema, SettingsSchema, MsmeSettingsSchema, NewWorkspaceSchema, formatZodError, formatForPeople, cleanEmails } from "./services/schemas";
-import { UserError, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
+import { UserError, deleteInvoice, listInvoices, workspaceStats, getInvoice, updateInvoice, markPaid, cancelInvoice, invoiceByPublicId, recordView, claimPaid } from "./services/invoices";
 import { rejectClaim, sendInvoice, sendNextReminderNow, runDueReminders, payLink } from "./services/reminders";
 import { isSimulated } from "./services/email";
 import { googleConfigured, gmailConnected, authUrl, exchangeCode, encryptToken, disconnectGmail } from "./services/google";
@@ -309,6 +309,7 @@ app.post("/api/invoices/:number/send", (c) => api(c, () => sendInvoice(c.env, c.
 app.post("/api/invoices/:number/remind", (c) => api(c, () => sendNextReminderNow(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
 app.post("/api/invoices/:number/paid", (c) => api(c, async () => ({ already: (await markPaid(c.env, c.get("ws"), c.req.param("number"), "you")).already })));
 app.post("/api/invoices/:number/not-received", (c) => api(c, () => rejectClaim(c.env, c.get("ws"), c.req.param("number"), base(c), "you")));
+app.post("/api/invoices/:number/delete", (c) => api(c, () => deleteInvoice(c.env, c.get("ws"), c.req.param("number"))));
 app.post("/api/invoices/:number/cancel", (c) => api(c, async () => (await cancelInvoice(c.env, c.get("ws"), c.req.param("number"), "you"), {})));
 app.post("/api/gmail/disconnect", (c) => api(c, async () => (await disconnectGmail(c.env, c.get("ws")), {})));
 app.post("/api/settings", (c) =>

@@ -5,3 +5,7 @@ node_modules/
 .DS_Store
 test/.build/
 .local/
+
+# Personal pitch script (not part of the app)
+VIDEO_SCRIPT.md
+VIDEO_SCRIPT.pdf

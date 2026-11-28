@@ -295,6 +295,19 @@ export async function cancelInvoice(env: Env, ws: Workspace, rawNumber: string, 
   return (await getInvoice(env, ws, inv.number))!;
 }
 
+/** Permanently delete an invoice with its items, reminders and history. Its pay link stops working and no more
+ *  reminders go out. Invoice numbers are not reused. */
+export async function deleteInvoice(env: Env, ws: Workspace, rawNumber: string): Promise<{ number: string }> {
+  const inv = await loadInvoice(env, ws, rawNumber);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM reminders WHERE invoice_id = ?").bind(inv.id),
+    env.DB.prepare("DELETE FROM invoice_items WHERE invoice_id = ?").bind(inv.id),
+    env.DB.prepare("DELETE FROM events WHERE invoice_id = ?").bind(inv.id),
+    env.DB.prepare("DELETE FROM invoices WHERE id = ? AND workspace_id = ?").bind(inv.id, ws.id),
+  ]);
+  return { number: inv.number };
+}
+
 /* ---------- Public pay page ---------- */
 
 export async function invoiceByPublicId(env: Env, publicId: string) {
